@@ -6,6 +6,11 @@ import { useAuth } from './AuthContext';
 import { calculateAllMetrics, getDashboardData, calculateContractDetails, updateClientFinancialStatus, generateChargesForClients, migrateClientData, isContractActive, applyPaymentToClient, buildPendingChargeForClient, canRegisterPayment } from '../services/financialMetrics';
 import { mapSupabaseError } from '../utils/supabaseErrors';
 
+export interface RefreshResult {
+  success: boolean;
+  error?: string;
+}
+
 interface AppContextType {
   clients: Client[];
   charges: Charge[];
@@ -14,6 +19,7 @@ interface AppContextType {
   metrics: FinancialMetrics;
   dashboardData: DashboardData;
   isLoading: boolean;
+  isRefreshing: boolean;
   loadError: string | null;
   setClients: React.Dispatch<React.SetStateAction<Client[]>>;
   setCharges: React.Dispatch<React.SetStateAction<Charge[]>>;
@@ -24,6 +30,7 @@ interface AppContextType {
   deleteClient: (id: string) => Promise<void>;
   markChargeAsPaid: (chargeId: string) => Promise<void>;
   registerClientPayment: (clientId: string) => Promise<void>;
+  refreshSystemData: () => Promise<RefreshResult>;
   refreshData: () => Promise<void>;
 }
 
@@ -61,6 +68,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     contratosConcluidos: [],
   });
   const [isLoading, setIsLoading] = useState(true);
+  const [isRefreshing, setIsRefreshing] = useState(false);
 
   const loadData = useCallback(async () => {
     setIsLoading(true);
@@ -157,6 +165,34 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       cancelled = true;
     };
   }, [clients, isLoading]);
+
+  const refreshSystemData = useCallback(async (): Promise<RefreshResult> => {
+    setIsRefreshing(true);
+
+    try {
+      const [loadedClients, loadedCharges, loadedLoans, loadedPayments] = await Promise.all([
+        storageService.getClients(),
+        storageService.getCharges(),
+        storageService.getLoans(),
+        storageService.getPayments(),
+      ]);
+
+      const migratedClients = loadedClients.map(migrateClientData);
+      const syncedClients = syncClientsWithPayments(migratedClients, loadedPayments);
+
+      setClients(syncedClients);
+      setCharges(loadedCharges);
+      setLoans(loadedLoans);
+      setPayments(loadedPayments);
+
+      return { success: true };
+    } catch (error) {
+      console.error('Error refreshing data:', error);
+      return { success: false, error: mapSupabaseError(error) };
+    } finally {
+      setIsRefreshing(false);
+    }
+  }, []);
 
   const refreshData = async () => {
     await loadData();
@@ -389,6 +425,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     metrics,
     dashboardData,
     isLoading,
+    isRefreshing,
     loadError,
     setClients,
     setCharges,
@@ -399,6 +436,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     deleteClient,
     markChargeAsPaid,
     registerClientPayment,
+    refreshSystemData,
     refreshData,
   };
 

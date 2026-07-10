@@ -3,7 +3,7 @@ import {
   View, 
   Text, 
   StyleSheet, 
-  FlatList, 
+  SectionList, 
   TextInput, 
   TouchableOpacity, 
   StatusBar,
@@ -18,21 +18,23 @@ import PaymentHistoryModal from "../../components/payment-history-modal/PaymentH
 import ConfirmDialog from "../../components/base/confirm-dialog";
 import LoadingView from "../../components/base/loading-view";
 import FeedbackBanner from "../../components/base/feedback-banner";
+import RefreshDataButton from "../../components/base/refresh-data-button";
 import { useApp } from "@/contexts/AppContext";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { Client } from "@/types";
 import { useCurrencyInput } from "@/hooks/useCurrencyInput";
-import { formatCurrency, validateParcelasJaPagas, validateContractFinancials, toDateInputValue, parseDateInputValue, canRegisterPayment } from "@/services/financialMetrics";
+import { formatCurrency, validateParcelasJaPagas, validateContractFinancials, toDateInputValue, parseDateInputValue, canRegisterPayment, getContractSettlementDate } from "@/services/financialMetrics";
 import { formatPhoneInput, validatePhone, phoneMatchesSearch } from "@/utils/phoneUtils";
 import { triggerSuccessFeedback } from "@/utils/feedbackUtils";
 
-type StatusFilter = 'all' | 'ativo' | 'atrasado' | 'quitado' | 'cancelado';
+type StatusFilter = 'all' | 'ativo' | 'atrasado' | 'quitado';
 
 export default function Costumer() {
   const { clients, addClient, deleteClient, updateClient, registerClientPayment, payments, isLoading, loadError, refreshData } = useApp();
   const { t } = useLanguage();
   const [busca, setBusca] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [quitadosExpanded, setQuitadosExpanded] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [modalVisivel, setModalVisivel] = useState(false);
   const [paymentHistoryVisible, setPaymentHistoryVisible] = useState(false);
@@ -59,27 +61,57 @@ export default function Costumer() {
   const [proximoVencimento, setProximoVencimento] = useState("");
   const [observacao, setObservacao] = useState("");
 
-  const contratosAtivos = useMemo(
+  const contratosAtivosCount = useMemo(
     () => clients.filter(client => client.status !== 'quitado' && client.status !== 'cancelado').length,
     [clients]
   );
 
-  const clientesFiltrados = useMemo(() => {
-    const query = busca.trim().toLowerCase();
+  const contratosAtivos = useMemo(
+    () => clients.filter(client => client.status !== 'quitado' && client.status !== 'cancelado'),
+    [clients]
+  );
 
-    return clients.filter(cliente => {
-      const matchesSearch =
-        !query ||
-        cliente.nome.toLowerCase().includes(query) ||
-        phoneMatchesSearch(cliente.telefone, busca) ||
-        (cliente.observacao?.toLowerCase().includes(query) ?? false);
+  const contratosQuitados = useMemo(
+    () => clients.filter(client => client.status === 'quitado'),
+    [clients]
+  );
 
-      const matchesStatus =
-        statusFilter === 'all' || cliente.status === statusFilter;
+  const matchesSearch = useCallback((cliente: Client, query: string) => {
+    if (!query) return true;
+    const normalizedQuery = query.trim().toLowerCase();
+    return (
+      cliente.nome.toLowerCase().includes(normalizedQuery) ||
+      phoneMatchesSearch(cliente.telefone, busca) ||
+      (cliente.observacao?.toLowerCase().includes(normalizedQuery) ?? false)
+    );
+  }, [busca]);
 
-      return matchesSearch && matchesStatus;
+  const clientesAtivosFiltrados = useMemo(() => {
+    if (statusFilter === 'quitado') return [];
+
+    return contratosAtivos.filter(cliente => {
+      const matchesStatus = statusFilter === 'all' || cliente.status === statusFilter;
+      return matchesSearch(cliente, busca) && matchesStatus;
     });
-  }, [clients, busca, statusFilter]);
+  }, [contratosAtivos, busca, statusFilter, matchesSearch]);
+
+  const contratosQuitadosFiltrados = useMemo(() => {
+    return contratosQuitados.filter(cliente => matchesSearch(cliente, busca));
+  }, [contratosQuitados, busca, matchesSearch]);
+
+  const listSections = useMemo(() => {
+    if (statusFilter === 'quitado') {
+      return [{ key: 'settled' as const, data: contratosQuitadosFiltrados }];
+    }
+
+    return [
+      { key: 'active' as const, data: clientesAtivosFiltrados },
+      {
+        key: 'settled' as const,
+        data: quitadosExpanded ? contratosQuitadosFiltrados : [],
+      },
+    ];
+  }, [statusFilter, clientesAtivosFiltrados, contratosQuitadosFiltrados, quitadosExpanded]);
 
   const handleDeleteClient = useCallback(async (clientId: string) => {
     await deleteClient(clientId);
@@ -370,6 +402,33 @@ export default function Costumer() {
     setDialogVisible(true);
   };
 
+  const renderClientCard = useCallback((item: Client) => (
+    <CardCliente 
+      nome={item.nome}
+      telefone={item.telefone}
+      endereco={item.endereco}
+      valorEmprestado={formatCurrency(item.valorEmprestado)}
+      valorTotalReceber={formatCurrency(item.valorTotalReceber)}
+      valorParcela={formatCurrency(item.valorParcela)}
+      frequencia={item.frequencia}
+      observacao={item.observacao}
+      lucroEsperado={item.lucroEsperado}
+      valorRecebido={item.valorRecebido}
+      parcelasTotais={item.parcelasTotais}
+      parcelasPagas={item.parcelasPagas}
+      parcelasRestantes={item.parcelasRestantes}
+      saldoDevedor={item.saldoDevedor}
+      proximoVencimento={item.proximoVencimento}
+      dataInicio={item.dataInicio}
+      dataQuitacao={getContractSettlementDate(item, payments) ?? undefined}
+      status={item.status}
+      onDelete={() => handleExcluirCliente(item.id, item.nome)}
+      onEdit={() => handleEditarCliente(item)}
+      onMarkPayment={() => handleMarcarPagamentoRapido(item)}
+      onViewHistory={() => handleViewHistory(item)}
+    />
+  ), [payments, handleViewHistory]);
+
   if (isLoading) {
     return <LoadingView message={t('loading')} backgroundColor="#040814" />;
   }
@@ -399,17 +458,20 @@ export default function Costumer() {
       
       {/* Cabeçalho */}
       <View style={styles.header}>
-        <View>
+        <View style={styles.headerLeft}>
           <Text style={styles.title}>{t('myClients')}</Text>
-          <Text style={styles.subtitle}>{contratosAtivos} {t('activeContracts')}</Text>
+          <Text style={styles.subtitle}>{contratosAtivosCount} {t('activeContracts')}</Text>
         </View>
-        <TouchableOpacity 
-          style={styles.addButton} 
-          activeOpacity={0.7}
-          onPress={() => { resetForm(); setModalVisivel(true); }}
-        >
-          <Ionicons name="add" size={24} color="#FFFFFF" />
-        </TouchableOpacity>
+        <View style={styles.headerActions}>
+          <RefreshDataButton compact />
+          <TouchableOpacity 
+            style={styles.addButton} 
+            activeOpacity={0.7}
+            onPress={() => { resetForm(); setModalVisivel(true); }}
+          >
+            <Ionicons name="add" size={24} color="#FFFFFF" />
+          </TouchableOpacity>
+        </View>
       </View>
 
       {/* Busca */}
@@ -430,14 +492,22 @@ export default function Costumer() {
         />
       </View>
 
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filterScroll}>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={styles.filterScroll}
+        contentContainerStyle={styles.filterScrollContent}
+      >
         {statusFilters.map(filter => (
           <TouchableOpacity
             key={filter.key}
             style={[styles.filterChip, statusFilter === filter.key && styles.filterChipActive]}
             onPress={() => setStatusFilter(filter.key)}
           >
-            <Text style={[styles.filterChipText, statusFilter === filter.key && styles.filterChipTextActive]}>
+            <Text
+              style={[styles.filterChipText, statusFilter === filter.key && styles.filterChipTextActive]}
+              numberOfLines={1}
+            >
               {filter.label}
             </Text>
           </TouchableOpacity>
@@ -445,48 +515,65 @@ export default function Costumer() {
       </ScrollView>
 
       {/* Lista */}
-      <FlatList
-        data={clientesFiltrados}
+      <SectionList
+        sections={listSections}
         keyExtractor={(item) => item.id}
-        renderItem={({ item }) => (
-          <CardCliente 
-            nome={item.nome}
-            telefone={item.telefone}
-            endereco={item.endereco}
-            valorEmprestado={formatCurrency(item.valorEmprestado)}
-            valorTotalReceber={formatCurrency(item.valorTotalReceber)}
-            valorParcela={formatCurrency(item.valorParcela)}
-            frequencia={item.frequencia}
-            observacao={item.observacao}
-            lucroEsperado={item.lucroEsperado}
-            valorRecebido={item.valorRecebido}
-            parcelasTotais={item.parcelasTotais}
-            parcelasPagas={item.parcelasPagas}
-            parcelasRestantes={item.parcelasRestantes}
-            saldoDevedor={item.saldoDevedor}
-            proximoVencimento={item.proximoVencimento}
-            dataInicio={item.dataInicio}
-            status={item.status}
-            onDelete={() => handleExcluirCliente(item.id, item.nome)}
-            onEdit={() => handleEditarCliente(item)}
-            onMarkPayment={() => handleMarcarPagamentoRapido(item)}
-            onViewHistory={() => handleViewHistory(item)}
-          />
-        )}
+        renderItem={({ item }) => renderClientCard(item)}
+        renderSectionHeader={({ section }) => {
+          if (section.key !== 'settled' || statusFilter === 'quitado') return null;
+
+          return (
+            <TouchableOpacity
+              style={styles.settledSectionHeader}
+              onPress={() => setQuitadosExpanded(prev => !prev)}
+              activeOpacity={0.7}
+            >
+              <View style={styles.settledSectionTitleRow}>
+                <Ionicons name="ribbon" size={18} color="#10B981" />
+                <Text style={styles.settledSectionTitle}>{t('settledContracts')}</Text>
+                <View style={styles.settledCountBadge}>
+                  <Text style={styles.settledCountText}>{contratosQuitados.length}</Text>
+                </View>
+              </View>
+              <Ionicons
+                name={quitadosExpanded ? 'chevron-up' : 'chevron-down'}
+                size={18}
+                color="#6B7280"
+              />
+            </TouchableOpacity>
+          );
+        }}
+        renderSectionFooter={({ section }) => {
+          if (section.key === 'active' && section.data.length === 0 && statusFilter !== 'quitado') {
+            return (
+              <View style={styles.emptyState}>
+                <Ionicons name="people-outline" size={48} color="#6B7280" />
+                <Text style={styles.emptyStateTitle}>{t('noClientsFound')}</Text>
+                <Text style={styles.emptyStateSubtitle}>
+                  {busca ? t('tryAnotherSearch') : t('addFirstClient')}
+                </Text>
+              </View>
+            );
+          }
+
+          if (section.key === 'settled' && (statusFilter === 'quitado' || quitadosExpanded) && section.data.length === 0) {
+            return (
+              <View style={styles.settledEmptyState}>
+                <Ionicons name="ribbon-outline" size={32} color="#6B7280" />
+                <Text style={styles.emptyStateTitle}>{t('noSettledContracts')}</Text>
+                <Text style={styles.emptyStateSubtitle}>{t('noSettledContractsHint')}</Text>
+              </View>
+            );
+          }
+
+          return null;
+        }}
+        stickySectionHeadersEnabled={false}
         contentContainerStyle={styles.listContainer}
         removeClippedSubviews={true}
         maxToRenderPerBatch={10}
         windowSize={5}
         initialNumToRender={10}
-        ListEmptyComponent={
-          <View style={styles.emptyState}>
-            <Ionicons name="people-outline" size={48} color="#6B7280" />
-            <Text style={styles.emptyStateTitle}>{t('noClientsFound')}</Text>
-            <Text style={styles.emptyStateSubtitle}>
-              {busca ? t('tryAnotherSearch') : t('addFirstClient')}
-            </Text>
-          </View>
-        }
       />
 
       {/* ==================== MODAL DE CADASTRO ==================== */}
@@ -734,15 +821,23 @@ const styles = StyleSheet.create({
   },
   filterScroll: {
     marginBottom: 16,
+    flexGrow: 0,
+  },
+  filterScrollContent: {
+    alignItems: 'center',
+    paddingVertical: 4,
+    paddingRight: 4,
   },
   filterChip: {
-    paddingHorizontal: 14,
-    paddingVertical: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    minHeight: 38,
     borderRadius: 20,
     backgroundColor: '#0B1329',
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.06)',
     marginRight: 8,
+    justifyContent: 'center',
   },
   filterChipActive: {
     backgroundColor: '#2563EB',
@@ -750,14 +845,17 @@ const styles = StyleSheet.create({
   },
   filterChipText: {
     color: '#9CA3AF',
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '600',
+    lineHeight: 18,
   },
   filterChipTextActive: {
     color: '#FFFFFF',
   },
   container: { flex: 1, backgroundColor: "#040814", paddingHorizontal: 20, paddingTop: 60 },
   header: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 24 },
+  headerLeft: { flex: 1 },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   title: { fontSize: 26, fontWeight: "800", color: "#FFFFFF" },
   subtitle: { fontSize: 13, color: "#6B7280", marginTop: 2 },
   addButton: { backgroundColor: "#2563EB", width: 44, height: 44, borderRadius: 14, justifyContent: "center", alignItems: "center" },
@@ -779,6 +877,45 @@ const styles = StyleSheet.create({
     color: '#6B7280',
     fontSize: 14,
     marginTop: 4,
+  },
+  settledSectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 24,
+    marginBottom: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    backgroundColor: 'rgba(16, 185, 129, 0.08)',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: 'rgba(16, 185, 129, 0.2)',
+  },
+  settledSectionTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  settledSectionTitle: {
+    color: '#FFFFFF',
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  settledCountBadge: {
+    backgroundColor: 'rgba(16, 185, 129, 0.2)',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 10,
+  },
+  settledCountText: {
+    color: '#10B981',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  settledEmptyState: {
+    alignItems: 'center',
+    paddingVertical: 32,
+    marginBottom: 12,
   },
   
   /* STYLES DO MODAL */

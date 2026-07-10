@@ -10,6 +10,7 @@ import ConfirmDialog from "../../components/base/confirm-dialog";
 import PaymentScreenModal from "../../components/payment-screen-modal";
 import LoadingView from "../../components/base/loading-view";
 import FeedbackBanner from "../../components/base/feedback-banner";
+import RefreshDataButton from "../../components/base/refresh-data-button";
 import { useApp } from "@/contexts/AppContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { useLanguage } from "@/contexts/LanguageContext";
@@ -151,12 +152,15 @@ export default function Home() {
             <StaggeredText text={t('hello', { name: userName || t('user') })} style={styles.welcomeText} />
             <Text style={styles.dateText}>{dataExtenso}</Text>
           </View>
-          <TouchableOpacity 
-            style={styles.paymentsButton}
-            onPress={() => setPaymentModalVisible(true)}
-          >
-            <Ionicons name="receipt-outline" size={20} color="#FFFFFF" />
-          </TouchableOpacity>
+          <View style={styles.headerActions}>
+            <RefreshDataButton />
+            <TouchableOpacity 
+              style={styles.paymentsButton}
+              onPress={() => setPaymentModalVisible(true)}
+            >
+              <Ionicons name="receipt-outline" size={20} color="#FFFFFF" />
+            </TouchableOpacity>
+          </View>
         </View>
 
         {/* ─── 2. BENTO GRID ─── */}
@@ -557,6 +561,11 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     marginTop: 65,
     marginBottom: 30,
+  },
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
   },
   paymentsButton: {
     backgroundColor: 'rgba(37, 99, 235, 0.2)',

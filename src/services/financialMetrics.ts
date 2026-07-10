@@ -38,6 +38,29 @@ export const isContractSettled = (
   parcelasRestantes: number
 ): boolean => saldoDevedor <= 0 || parcelasRestantes <= 0;
 
+export const getContractSettlementDate = (
+  client: Client,
+  payments: Payment[]
+): string | null => {
+  const settled =
+    client.status === 'quitado' ||
+    isContractSettled(client.saldoDevedor ?? 0, client.parcelasRestantes ?? 0);
+
+  if (!settled) {
+    return null;
+  }
+
+  const clientPayments = payments.filter(payment => payment.clienteId === client.id);
+  if (clientPayments.length > 0) {
+    const sorted = [...clientPayments].sort(
+      (a, b) => new Date(b.dataPagamento).getTime() - new Date(a.dataPagamento).getTime()
+    );
+    return sorted[0].dataPagamento;
+  }
+
+  return client.proximoVencimento || client.dataTermino || null;
+};
+
 export const isContractActive = (client: Client): boolean => {
   if (client.status === 'cancelado') {
     return false;

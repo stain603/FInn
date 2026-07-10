@@ -43,6 +43,7 @@ interface CardClienteProps {
   parcelasRestantes?: number;
   saldoDevedor?: number;
   proximoVencimento?: string;
+  dataQuitacao?: string;
   status?: "ativo" | "pendente" | "atrasado" | "quitado" | "cancelado";
 }
 
@@ -64,6 +65,7 @@ function CardCliente({
   parcelasRestantes,
   saldoDevedor,
   proximoVencimento,
+  dataQuitacao,
   status,
   onEdit,
   onMarkPayment,
@@ -83,7 +85,7 @@ function CardCliente({
   const isNew = dataInicio ? isNewContract(dataInicio) : false;
 
   const getStatusColor = () => {
-    if (status === 'quitado') return '#3B82F6';
+    if (status === 'quitado') return '#10B981';
     if (status === 'atrasado') return '#EF4444';
     if (status === 'cancelado') return '#6B7280';
 
@@ -176,7 +178,7 @@ function CardCliente({
 
   return (
     <>
-      <View style={[styles.card, isDueOverdue && status !== 'quitado' && styles.cardOverdue]}>
+      <View style={[styles.card, isDueOverdue && status !== 'quitado' && styles.cardOverdue, status === 'quitado' && styles.cardSettled]}>
         {copyFeedback && (
           <View style={styles.copyFeedback}>
             <Ionicons name="checkmark-circle" size={14} color="#10B981" />
@@ -195,7 +197,12 @@ function CardCliente({
             <View style={styles.nameBlock}>
               <View style={styles.nameRow}>
                 <Text style={styles.nomeText} numberOfLines={1}>{nome}</Text>
-                {isNew && (
+                {status === 'quitado' && (
+                  <View style={styles.settledBadge}>
+                    <Text style={styles.settledBadgeText}>{t('statusPaid')}</Text>
+                  </View>
+                )}
+                {isNew && status !== 'quitado' && (
                   <View style={styles.newBadge}>
                     <Text style={styles.newBadgeText}>{t('newContractBadge')}</Text>
                   </View>
@@ -337,6 +344,14 @@ function CardCliente({
                 )}
               </View>
             )}
+            {status === 'quitado' && dataQuitacao && (
+              <View style={[styles.statusItem, { alignItems: 'flex-end' }]}>
+                <Text style={styles.statusLabel}>{t('settlementDate')}</Text>
+                <Text style={[styles.statusValue, styles.statusValuePaid]}>
+                  {new Date(dataQuitacao).toLocaleDateString('pt-BR')}
+                </Text>
+              </View>
+            )}
           </View>
         )}
 
@@ -431,6 +446,10 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(239, 68, 68, 0.25)',
     backgroundColor: 'rgba(239, 68, 68, 0.04)',
   },
+  cardSettled: {
+    borderColor: 'rgba(16, 185, 129, 0.25)',
+    backgroundColor: 'rgba(16, 185, 129, 0.04)',
+  },
   copyFeedback: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -512,6 +531,19 @@ const styles = StyleSheet.create({
   },
   newBadgeText: {
     color: '#60A5FA',
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  settledBadge: {
+    backgroundColor: 'rgba(16, 185, 129, 0.2)',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: 'rgba(16, 185, 129, 0.4)',
+  },
+  settledBadgeText: {
+    color: '#10B981',
     fontSize: 10,
     fontWeight: '700',
   },
