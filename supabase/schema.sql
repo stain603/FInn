@@ -61,7 +61,7 @@ create table public.clients (
   updated_at           timestamptz not null default timezone('utc', now())
 );
 
-comment on table public.clients is 'Contratos de empréstimo; mapeia interface Client do TypeScript.';
+comment on table public.clients is 'Legado — mantido temporariamente para compatibilidade. Use customers + contracts.';
 
 create trigger clients_set_updated_at
   before update on public.clients
@@ -69,10 +69,66 @@ create trigger clients_set_updated_at
   execute function public.set_updated_at();
 
 
+create table public.customers (
+  id          uuid primary key default gen_random_uuid(),
+  user_id     uuid not null references public.profiles (id) on delete cascade,
+
+  nome        text not null,
+  telefone    text not null,
+  endereco    text,
+  observacao  text,
+
+  created_at  timestamptz not null default timezone('utc', now()),
+  updated_at  timestamptz not null default timezone('utc', now())
+);
+
+comment on table public.customers is 'Pessoa/cliente — dados pessoais separados do contrato.';
+
+create trigger customers_set_updated_at
+  before update on public.customers
+  for each row
+  execute function public.set_updated_at();
+
+
+create table public.contracts (
+  id                   uuid primary key default gen_random_uuid(),
+  user_id              uuid not null references public.profiles (id) on delete cascade,
+  customer_id          uuid not null references public.customers (id) on delete cascade,
+
+  valor_emprestado     numeric(12, 2) not null check (valor_emprestado >= 0),
+  valor_total_receber  numeric(12, 2) not null check (valor_total_receber >= 0),
+  valor_parcela        numeric(12, 2) not null check (valor_parcela > 0),
+  parcelas_ja_pagas    integer not null default 0 check (parcelas_ja_pagas >= 0),
+  frequencia           text not null check (frequencia in ('Diário', 'Semanal', 'Mensal', 'Anual')),
+  data_inicio          timestamptz not null,
+
+  data_termino         timestamptz not null,
+  proximo_vencimento   timestamptz not null,
+  lucro_esperado       numeric(12, 2) not null default 0,
+  valor_recebido       numeric(12, 2) not null default 0,
+  saldo_devedor        numeric(12, 2) not null default 0,
+  parcelas_totais      integer not null default 0 check (parcelas_totais >= 0),
+  parcelas_pagas       integer not null default 0 check (parcelas_pagas >= 0),
+  parcelas_restantes   integer not null default 0 check (parcelas_restantes >= 0),
+  status               text not null default 'ativo'
+    check (status in ('ativo', 'pendente', 'atrasado', 'quitado', 'cancelado')),
+
+  created_at           timestamptz not null default timezone('utc', now()),
+  updated_at           timestamptz not null default timezone('utc', now())
+);
+
+comment on table public.contracts is 'Contrato de empréstimo — dados financeiros vinculados a um customer.';
+
+create trigger contracts_set_updated_at
+  before update on public.contracts
+  for each row
+  execute function public.set_updated_at();
+
+
 create table public.charges (
   id               uuid primary key default gen_random_uuid(),
   user_id          uuid not null references public.profiles (id) on delete cascade,
-  cliente_id       uuid not null references public.clients (id) on delete cascade,
+  cliente_id       uuid not null references public.contracts (id) on delete cascade,
 
  
   cliente_nome     text not null,
@@ -102,7 +158,7 @@ create table public.payments (
   id               uuid primary key default gen_random_uuid(),
   user_id          uuid not null references public.profiles (id) on delete cascade,
   charge_id        uuid not null references public.charges (id) on delete cascade,
-  cliente_id       uuid not null references public.clients (id) on delete cascade,
+  cliente_id       uuid not null references public.contracts (id) on delete cascade,
 
   cliente_nome     text not null,
 
@@ -124,6 +180,15 @@ create trigger payments_set_updated_at
 
 
 create index profiles_updated_at_idx on public.profiles (updated_at desc);
+
+
+create index customers_user_id_idx on public.customers (user_id);
+create index customers_user_id_nome_idx on public.customers (user_id, nome);
+
+create index contracts_user_id_idx on public.contracts (user_id);
+create index contracts_customer_id_idx on public.contracts (customer_id);
+create index contracts_user_id_status_idx on public.contracts (user_id, status);
+create index contracts_user_id_proximo_vencimento_idx on public.contracts (user_id, proximo_vencimento);
 
 
 create index clients_user_id_idx on public.clients (user_id);
@@ -179,6 +244,8 @@ create trigger on_auth_user_created
 
 
 alter table public.profiles enable row level security;
+alter table public.customers enable row level security;
+alter table public.contracts enable row level security;
 alter table public.clients enable row level security;
 alter table public.charges enable row level security;
 alter table public.payments enable row level security;
@@ -207,6 +274,72 @@ create policy "profiles_delete_own"
   for delete
   to authenticated
   using (id = auth.uid());
+
+create policy "customers_select_own"
+  on public.customers
+  for select
+  to authenticated
+  using (user_id = auth.uid());
+
+create policy "customers_insert_own"
+  on public.customers
+  for insert
+  to authenticated
+  with check (user_id = auth.uid());
+
+create policy "customers_update_own"
+  on public.customers
+  for update
+  to authenticated
+  using (user_id = auth.uid())
+  with check (user_id = auth.uid());
+
+create policy "customers_delete_own"
+  on public.customers
+  for delete
+  to authenticated
+  using (user_id = auth.uid());
+
+create policy "contracts_select_own"
+  on public.contracts
+  for select
+  to authenticated
+  using (user_id = auth.uid());
+
+create policy "contracts_insert_own"
+  on public.contracts
+  for insert
+  to authenticated
+  with check (
+    user_id = auth.uid()
+    and exists (
+      select 1
+      from public.customers cu
+      where cu.id = customer_id
+        and cu.user_id = auth.uid()
+    )
+  );
+
+create policy "contracts_update_own"
+  on public.contracts
+  for update
+  to authenticated
+  using (user_id = auth.uid())
+  with check (
+    user_id = auth.uid()
+    and exists (
+      select 1
+      from public.customers cu
+      where cu.id = customer_id
+        and cu.user_id = auth.uid()
+    )
+  );
+
+create policy "contracts_delete_own"
+  on public.contracts
+  for delete
+  to authenticated
+  using (user_id = auth.uid());
 
 create policy "clients_select_own"
   on public.clients
@@ -248,9 +381,9 @@ create policy "charges_insert_own"
     user_id = auth.uid()
     and exists (
       select 1
-      from public.clients c
-      where c.id = cliente_id
-        and c.user_id = auth.uid()
+      from public.contracts ct
+      where ct.id = cliente_id
+        and ct.user_id = auth.uid()
     )
   );
 
@@ -263,9 +396,9 @@ create policy "charges_update_own"
     user_id = auth.uid()
     and exists (
       select 1
-      from public.clients c
-      where c.id = cliente_id
-        and c.user_id = auth.uid()
+      from public.contracts ct
+      where ct.id = cliente_id
+        and ct.user_id = auth.uid()
     )
   );
 
@@ -289,9 +422,9 @@ create policy "payments_insert_own"
     user_id = auth.uid()
     and exists (
       select 1
-      from public.clients c
-      where c.id = cliente_id
-        and c.user_id = auth.uid()
+      from public.contracts ct
+      where ct.id = cliente_id
+        and ct.user_id = auth.uid()
     )
     and exists (
       select 1
@@ -311,9 +444,9 @@ create policy "payments_update_own"
     user_id = auth.uid()
     and exists (
       select 1
-      from public.clients c
-      where c.id = cliente_id
-        and c.user_id = auth.uid()
+      from public.contracts ct
+      where ct.id = cliente_id
+        and ct.user_id = auth.uid()
     )
     and exists (
       select 1
@@ -333,12 +466,16 @@ create policy "payments_delete_own"
 grant usage on schema public to authenticated;
 
 grant select, insert, update, delete on public.profiles to authenticated;
+grant select, insert, update, delete on public.customers to authenticated;
+grant select, insert, update, delete on public.contracts to authenticated;
 grant select, insert, update, delete on public.clients to authenticated;
 grant select, insert, update, delete on public.charges to authenticated;
 grant select, insert, update, delete on public.payments to authenticated;
 
 
 grant all on public.profiles to service_role;
+grant all on public.customers to service_role;
+grant all on public.contracts to service_role;
 grant all on public.clients to service_role;
 grant all on public.charges to service_role;
 grant all on public.payments to service_role;

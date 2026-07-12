@@ -123,12 +123,15 @@ export default function PerfilVirtual() {
               if (!newClientId) continue;
 
               const newChargeId = generateId();
-              chargeIdMap.set(charge.id, newChargeId);
-              await storageService.saveCharge({
+              const saved = await storageService.saveCharge({
                 ...charge,
                 id: newChargeId,
                 clienteId: newClientId,
               });
+
+              if (saved) {
+                chargeIdMap.set(charge.id, newChargeId);
+              }
             }
 
             for (const payment of data.payments as Payment[]) {

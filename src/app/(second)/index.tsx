@@ -30,7 +30,7 @@ import { triggerSuccessFeedback } from "@/utils/feedbackUtils";
 type StatusFilter = 'all' | 'ativo' | 'atrasado' | 'quitado';
 
 export default function Costumer() {
-  const { clients, addClient, deleteClient, updateClient, registerClientPayment, payments, isLoading, loadError, refreshData } = useApp();
+  const { clients, contracts, addClient, deleteClient, updateClient, renewContract, registerClientPayment, payments, isLoading, loadError, refreshData } = useApp();
   const { t } = useLanguage();
   const [busca, setBusca] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
@@ -40,6 +40,8 @@ export default function Costumer() {
   const [paymentHistoryVisible, setPaymentHistoryVisible] = useState(false);
   const [selectedClient, setSelectedClient] = useState<Client | null>(null);
   const [isEditMode, setIsEditMode] = useState(false);
+  const [isRenewMode, setIsRenewMode] = useState(false);
+  const [renewSourceContractId, setRenewSourceContractId] = useState<string | null>(null);
   const [dialogVisible, setDialogVisible] = useState(false);
   const [feedbackMessage, setFeedbackMessage] = useState<string | null>(null);
   const [dialogConfig, setDialogConfig] = useState<{
@@ -62,18 +64,18 @@ export default function Costumer() {
   const [observacao, setObservacao] = useState("");
 
   const contratosAtivosCount = useMemo(
-    () => clients.filter(client => client.status !== 'quitado' && client.status !== 'cancelado').length,
-    [clients]
+    () => contracts.filter(contract => contract.status !== 'quitado' && contract.status !== 'cancelado').length,
+    [contracts]
   );
 
   const contratosAtivos = useMemo(
-    () => clients.filter(client => client.status !== 'quitado' && client.status !== 'cancelado'),
-    [clients]
+    () => contracts.filter(contract => contract.status !== 'quitado' && contract.status !== 'cancelado'),
+    [contracts]
   );
 
   const contratosQuitados = useMemo(
-    () => clients.filter(client => client.status === 'quitado'),
-    [clients]
+    () => contracts.filter(contract => contract.status === 'quitado'),
+    [contracts]
   );
 
   const matchesSearch = useCallback((cliente: Client, query: string) => {
@@ -89,15 +91,19 @@ export default function Costumer() {
   const clientesAtivosFiltrados = useMemo(() => {
     if (statusFilter === 'quitado') return [];
 
-    return contratosAtivos.filter(cliente => {
+    const activeIds = new Set(contratosAtivos.map(c => c.id));
+
+    return clients.filter(cliente => {
+      if (!activeIds.has(cliente.id)) return false;
       const matchesStatus = statusFilter === 'all' || cliente.status === statusFilter;
       return matchesSearch(cliente, busca) && matchesStatus;
     });
-  }, [contratosAtivos, busca, statusFilter, matchesSearch]);
+  }, [clients, contratosAtivos, busca, statusFilter, matchesSearch]);
 
   const contratosQuitadosFiltrados = useMemo(() => {
-    return contratosQuitados.filter(cliente => matchesSearch(cliente, busca));
-  }, [contratosQuitados, busca, matchesSearch]);
+    const settledIds = new Set(contratosQuitados.map(c => c.id));
+    return clients.filter(cliente => settledIds.has(cliente.id) && matchesSearch(cliente, busca));
+  }, [clients, contratosQuitados, busca, matchesSearch]);
 
   const listSections = useMemo(() => {
     if (statusFilter === 'quitado') {
@@ -246,7 +252,17 @@ export default function Costumer() {
     setIsSaving(true);
 
     try {
-      if (isEditMode && selectedClient) {
+      if (isRenewMode && renewSourceContractId) {
+        await renewContract(renewSourceContractId, {
+          valorEmprestado,
+          valorTotalReceber,
+          valorParcela,
+          frequencia,
+          dataInicio: new Date().toISOString(),
+        });
+        await triggerSuccessFeedback();
+        setFeedbackMessage(t('contractRenewed'));
+      } else if (isEditMode && selectedClient) {
         const updatedClient: Client = {
           ...selectedClient,
           nome,
@@ -322,12 +338,34 @@ export default function Costumer() {
     setProximoVencimento("");
     setObservacao("");
     setIsEditMode(false);
+    setIsRenewMode(false);
+    setRenewSourceContractId(null);
     setSelectedClient(null);
   };
+
+  const handleRenovarContrato = useCallback((client: Client) => {
+    setSelectedClient(client);
+    setIsRenewMode(true);
+    setIsEditMode(false);
+    setRenewSourceContractId(client.id);
+    setNome(client.nome);
+    setTelefone(client.telefone);
+    setEndereco(client.endereco || "");
+    setObservacao(client.observacao || "");
+    valorEmprestadoInput.onChangeText('');
+    valorTotalReceberInput.onChangeText('');
+    valorParcelaInput.onChangeText('');
+    setFrequencia("Mensal");
+    setParcelasJaPagas("0");
+    setProximoVencimento("");
+    setModalVisivel(true);
+  }, [valorEmprestadoInput, valorTotalReceberInput, valorParcelaInput]);
 
   const handleEditarCliente = (client: Client) => {
     setSelectedClient(client);
     setIsEditMode(true);
+    setIsRenewMode(false);
+    setRenewSourceContractId(null);
     setNome(client.nome);
     setTelefone(client.telefone);
     setEndereco(client.endereco || "");
@@ -371,7 +409,8 @@ export default function Costumer() {
   };
 
   const handleMarcarPagamentoRapido = async (client: Client) => {
-    if (!canRegisterPayment(client)) {
+    const contract = contracts.find(c => c.id === client.id);
+    if (!contract || !canRegisterPayment(contract)) {
       setDialogConfig({
         title: t('error'),
         message: t('contractFullyPaid'),
@@ -383,7 +422,7 @@ export default function Costumer() {
 
     setDialogConfig({
       title: t('confirmPayment'),
-      message: `${t('markPayment')} ${formatCurrency(client.valorParcela)} ${t('for')} ${client.nome}?`,
+      message: `${t('markPayment')} ${formatCurrency(contract.valorParcela)} ${t('for')} ${client.nome}?`,
       onConfirm: async () => {
         try {
           await registerClientPayment(client.id);
@@ -420,14 +459,18 @@ export default function Costumer() {
       saldoDevedor={item.saldoDevedor}
       proximoVencimento={item.proximoVencimento}
       dataInicio={item.dataInicio}
-      dataQuitacao={getContractSettlementDate(item, payments) ?? undefined}
+      dataQuitacao={getContractSettlementDate(
+        contracts.find(c => c.id === item.id) ?? item,
+        payments
+      ) ?? undefined}
       status={item.status}
       onDelete={() => handleExcluirCliente(item.id, item.nome)}
       onEdit={() => handleEditarCliente(item)}
       onMarkPayment={() => handleMarcarPagamentoRapido(item)}
       onViewHistory={() => handleViewHistory(item)}
+      onRenew={item.status === 'quitado' ? () => handleRenovarContrato(item) : undefined}
     />
-  ), [payments, handleViewHistory]);
+  ), [payments, contracts, handleViewHistory, handleRenovarContrato]);
 
   if (isLoading) {
     return <LoadingView message={t('loading')} backgroundColor="#040814" />;
@@ -590,7 +633,9 @@ export default function Costumer() {
           <View style={styles.modalContent}>
             
             <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>{isEditMode ? t('editClient') : t('newContract')}</Text>
+              <Text style={styles.modalTitle}>
+                {isRenewMode ? t('renewContract') : isEditMode ? t('editClient') : t('newContract')}
+              </Text>
               <TouchableOpacity onPress={() => { resetForm(); setModalVisivel(false); }} style={styles.closeButton}>
                 <Ionicons name="close" size={22} color="#6B7280" />
               </TouchableOpacity>
@@ -606,6 +651,7 @@ export default function Costumer() {
                   placeholderTextColor="#4B5563"
                   value={nome}
                   onChangeText={setNome}
+                  editable={!isRenewMode}
                 />
               </View>
 
@@ -618,6 +664,7 @@ export default function Costumer() {
                   keyboardType="phone-pad"
                   value={telefone}
                   onChangeText={(value) => setTelefone(formatPhoneInput(value))}
+                  editable={!isRenewMode}
                 />
               </View>
 
@@ -629,6 +676,7 @@ export default function Costumer() {
                   placeholderTextColor="#4B5563"
                   value={endereco}
                   onChangeText={setEndereco}
+                  editable={!isRenewMode}
                 />
               </View>
 
@@ -686,8 +734,9 @@ export default function Costumer() {
                       placeholder="0" 
                       placeholderTextColor="#4B5563"
                       keyboardType="number-pad"
-                      value={parcelasJaPagas}
+                      value={isRenewMode ? "0" : parcelasJaPagas}
                       onChangeText={setParcelasJaPagas}
+                      editable={!isRenewMode}
                     />
                   </View>
                 </View>
@@ -739,6 +788,7 @@ export default function Costumer() {
                   numberOfLines={3}
                   value={observacao}
                   onChangeText={setObservacao}
+                  editable={!isRenewMode}
                 />
               </View>
 
@@ -749,7 +799,7 @@ export default function Costumer() {
                 disabled={isSaving}
               >
                 <Text style={styles.btnSalvarText}>
-                  {isSaving ? t('loading') : isEditMode ? t('save') : t('createAndMountCard')}
+                  {isSaving ? t('loading') : isRenewMode ? t('renewContract') : isEditMode ? t('save') : t('createAndMountCard')}
                 </Text>
               </TouchableOpacity>
 
@@ -764,7 +814,7 @@ export default function Costumer() {
         onClose={() => setPaymentHistoryVisible(false)}
         payments={selectedClient ? payments.filter(p => p.clienteId === selectedClient.id) : []}
         clientName={selectedClient?.nome || ''}
-        client={selectedClient || undefined}
+        contract={selectedClient ? contracts.find(c => c.id === selectedClient.id) : undefined}
         isLoading={isLoading}
       />
 

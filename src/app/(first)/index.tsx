@@ -24,11 +24,12 @@ import {
   ChargeDisplayFilter,
   isOverdue,
 } from "@/services/financialMetrics";
+import { getCustomerName } from "@/models/chargeContact";
 import { normalizePhoneForWhatsApp } from "@/utils/phoneUtils";
 import { triggerSuccessFeedback } from "@/utils/feedbackUtils";
 
 export default function Home() {
-  const { dashboardData, markChargeAsPaid, isLoading, loadError, refreshData, charges, clients, metrics } = useApp();
+  const { dashboardData, markChargeAsPaid, isLoading, loadError, refreshData, charges, contracts, customers, metrics } = useApp();
   const { userName } = useAuth();
   const { t } = useLanguage();
 
@@ -44,18 +45,18 @@ export default function Home() {
   const [paymentFeedback, setPaymentFeedback] = useState<string | null>(null);
 
   const chargeSummary = useMemo(
-    () => getChargeSummary(charges, clients),
-    [charges, clients]
+    () => getChargeSummary(charges, contracts),
+    [charges, contracts]
   );
 
   const filteredCharges = useMemo(
-    () => filterPendingChargesByPeriod(charges, clients, chargeFilter),
-    [charges, clients, chargeFilter]
+    () => filterPendingChargesByPeriod(charges, contracts, chargeFilter),
+    [charges, contracts, chargeFilter]
   );
 
   const weekChargeCount = useMemo(
-    () => filterPendingChargesByPeriod(charges, clients, 'week').length,
-    [charges, clients]
+    () => filterPendingChargesByPeriod(charges, contracts, 'week').length,
+    [charges, contracts]
   );
 
   const chargeFilters: { key: ChargeDisplayFilter; label: string; count: number }[] = useMemo(
@@ -453,7 +454,7 @@ export default function Home() {
                       <Ionicons name="ribbon" size={20} color="#10B981" />
                     </View>
                     <View>
-                      <Text style={styles.customerName}>{c.nome}</Text>
+                      <Text style={styles.customerName}>{getCustomerName(customers, c)}</Text>
                       <Text style={styles.customerMeta}>
                         {t('contractValue')}: {formatCurrency(c.valorTotalReceber)}
                       </Text>

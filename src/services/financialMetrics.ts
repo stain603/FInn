@@ -1,4 +1,5 @@
-import { Client, Charge, Loan, Payment, FinancialMetrics } from '../types';
+import { Contract, Charge, Payment, FinancialMetrics, Client } from '../types';
+import { ChargeContactInfo } from '../models/chargeContact';
 
 export const startOfDay = (date: Date = new Date()): Date => {
   const normalized = new Date(date);
@@ -39,54 +40,54 @@ export const isContractSettled = (
 ): boolean => saldoDevedor <= 0 || parcelasRestantes <= 0;
 
 export const getContractSettlementDate = (
-  client: Client,
+  contract: Contract,
   payments: Payment[]
 ): string | null => {
   const settled =
-    client.status === 'quitado' ||
-    isContractSettled(client.saldoDevedor ?? 0, client.parcelasRestantes ?? 0);
+    contract.status === 'quitado' ||
+    isContractSettled(contract.saldoDevedor ?? 0, contract.parcelasRestantes ?? 0);
 
   if (!settled) {
     return null;
   }
 
-  const clientPayments = payments.filter(payment => payment.clienteId === client.id);
-  if (clientPayments.length > 0) {
-    const sorted = [...clientPayments].sort(
+  const contractPayments = payments.filter(payment => payment.clienteId === contract.id);
+  if (contractPayments.length > 0) {
+    const sorted = [...contractPayments].sort(
       (a, b) => new Date(b.dataPagamento).getTime() - new Date(a.dataPagamento).getTime()
     );
     return sorted[0].dataPagamento;
   }
 
-  return client.proximoVencimento || client.dataTermino || null;
+  return contract.proximoVencimento || contract.dataTermino || null;
 };
 
-export const isContractActive = (client: Client): boolean => {
-  if (client.status === 'cancelado') {
+export const isContractActive = (contract: Contract): boolean => {
+  if (contract.status === 'cancelado') {
     return false;
   }
 
-  const saldoDevedor = client.saldoDevedor ?? 0;
-  const parcelasRestantes = client.parcelasRestantes ?? 0;
+  const saldoDevedor = contract.saldoDevedor ?? 0;
+  const parcelasRestantes = contract.parcelasRestantes ?? 0;
   return saldoDevedor > 0 && parcelasRestantes > 0;
 };
 
 export const getContractStatus = (
-  client: Client,
+  contract: Contract,
   options?: {
     saldoDevedor?: number;
     parcelasRestantes?: number;
     proximoVencimento?: string;
   }
-): Client['status'] => {
-  if (client.status === 'cancelado') {
+): Contract['status'] => {
+  if (contract.status === 'cancelado') {
     return 'cancelado';
   }
 
-  const saldoDevedor = options?.saldoDevedor ?? client.saldoDevedor ?? 0;
+  const saldoDevedor = options?.saldoDevedor ?? contract.saldoDevedor ?? 0;
   const parcelasRestantes =
-    options?.parcelasRestantes ?? client.parcelasRestantes ?? 0;
-  const proximoVencimento = options?.proximoVencimento ?? client.proximoVencimento;
+    options?.parcelasRestantes ?? contract.parcelasRestantes ?? 0;
+  const proximoVencimento = options?.proximoVencimento ?? contract.proximoVencimento;
 
   if (isContractSettled(saldoDevedor, parcelasRestantes)) {
     return 'quitado';
@@ -111,43 +112,52 @@ export const getDaysFromFrequency = (frequency: "Diário" | "Semanal" | "Mensal"
 };
 
 // Migration function to handle old client data structure
-export const migrateClientData = (client: any): Client => {
-  // If client has old field names, migrate to new structure
-  const oldFieldNames = client.numero !== undefined || client.tipoPagamento !== undefined || 
-                        client.dataCadastro !== undefined || client.totalParcelas !== undefined;
-  
+export const migrateLegacyClientData = (legacy: any): Client => {
+  const oldFieldNames = legacy.numero !== undefined || legacy.tipoPagamento !== undefined ||
+                        legacy.dataCadastro !== undefined || legacy.totalParcelas !== undefined;
+
   if (!oldFieldNames) {
-    const migrated = client as Client;
+    const migrated = legacy as Client;
+    if (!migrated.customerId) {
+      migrated.customerId = migrated.customerId ?? legacy.customerId ?? legacy.id;
+    }
     if (!migrated.proximoVencimento && migrated.dataInicio) {
-      return calculateContractDetails(migrated);
+      return calculateContractDetails(migrated) as Client;
     }
     return migrated;
   }
-  
+
+  const contractId = legacy.id;
+  const customerId = legacy.customerId ?? contractId;
+
   return {
-    id: client.id,
-    nome: client.nome,
-    telefone: client.numero || client.telefone || '',
-    endereco: client.endereco,
-    observacao: client.observacao,
-    valorEmprestado: client.valorEmprestado,
-    valorTotalReceber: client.valorTotalReceber,
-    valorParcela: client.valorParcela,
-    parcelasJaPagas: client.parcelasJaPagas ?? 0,
-    frequencia: client.tipoPagamento || client.frequencia || 'Mensal',
-    dataInicio: client.dataCadastro || client.dataInicio || new Date().toISOString(),
-    dataTermino: client.dataTermino || new Date().toISOString(),
-    proximoVencimento: client.proximoVencimento || new Date().toISOString(),
-    lucroEsperado: client.lucroEsperado ?? (client.valorTotalReceber - client.valorEmprestado),
-    valorRecebido: client.valorRecebido ?? 0,
-    saldoDevedor: client.saldoDevedor ?? client.valorTotalReceber,
-    parcelasTotais: client.totalParcelas ?? client.parcelasTotais ?? Math.floor(client.valorTotalReceber / client.valorParcela),
-    parcelasPagas: client.parcelasPagas ?? 0,
-    parcelasRestantes: client.parcelasRestantes ?? (client.totalParcelas ?? Math.floor(client.valorTotalReceber / client.valorParcela)),
-    status: client.status || 'ativo',
-    historicoPagamentos: client.historicoPagamentos || [],
+    id: contractId,
+    customerId,
+    nome: legacy.nome,
+    telefone: legacy.numero || legacy.telefone || '',
+    endereco: legacy.endereco,
+    observacao: legacy.observacao,
+    valorEmprestado: legacy.valorEmprestado,
+    valorTotalReceber: legacy.valorTotalReceber,
+    valorParcela: legacy.valorParcela,
+    parcelasJaPagas: legacy.parcelasJaPagas ?? 0,
+    frequencia: legacy.tipoPagamento || legacy.frequencia || 'Mensal',
+    dataInicio: legacy.dataCadastro || legacy.dataInicio || new Date().toISOString(),
+    dataTermino: legacy.dataTermino || new Date().toISOString(),
+    proximoVencimento: legacy.proximoVencimento || new Date().toISOString(),
+    lucroEsperado: legacy.lucroEsperado ?? (legacy.valorTotalReceber - legacy.valorEmprestado),
+    valorRecebido: legacy.valorRecebido ?? 0,
+    saldoDevedor: legacy.saldoDevedor ?? legacy.valorTotalReceber,
+    parcelasTotais: legacy.totalParcelas ?? legacy.parcelasTotais ?? Math.floor(legacy.valorTotalReceber / legacy.valorParcela),
+    parcelasPagas: legacy.parcelasPagas ?? 0,
+    parcelasRestantes: legacy.parcelasRestantes ?? (legacy.totalParcelas ?? Math.floor(legacy.valorTotalReceber / legacy.valorParcela)),
+    status: legacy.status || 'ativo',
+    historicoPagamentos: legacy.historicoPagamentos || [],
   };
 };
+
+/** @deprecated Use migrateLegacyClientData */
+export const migrateClientData = migrateLegacyClientData;
 
 // Check if a date is today
 export const isToday = (dateString: string): boolean => {
@@ -202,7 +212,7 @@ export const parseDateInputValue = (value: string): string => {
 
 export const advanceProximoVencimento = (
   currentDueDate: string,
-  frequencia: Client['frequencia']
+  frequencia: Contract['frequencia']
 ): string => {
   const daysPerPeriod = getDaysFromFrequency(frequencia);
   const next = startOfDay(new Date(currentDueDate));
@@ -233,14 +243,14 @@ export const clampParcelasJaPagas = (parcelasJaPagas: number | undefined, parcel
 };
 
 // Valor recebido antes de qualquer pagamento registrado no app
-export const getInitialValorRecebido = (client: Client): number => {
-  return (client.parcelasJaPagas ?? 0) * client.valorParcela;
+export const getInitialValorRecebido = (contract: Contract): number => {
+  return (contract.parcelasJaPagas ?? 0) * contract.valorParcela;
 };
 
 // Calcula a data da próxima parcela pendente com base no início do contrato
 export const calculateInitialProximoVencimento = (
   dataInicio: string,
-  frequencia: Client['frequencia'],
+  frequencia: Contract['frequencia'],
   parcelasPagas: number,
   settled: boolean,
   dataTermino: string
@@ -254,38 +264,44 @@ export const calculateInitialProximoVencimento = (
   return nextDueDate.toISOString();
 };
 
-export const buildPendingChargeForClient = (client: Client): Charge | null => {
-  if (!isContractActive(client) || !client.proximoVencimento) {
+export const buildPendingChargeForContract = (
+  contract: Contract,
+  contact: ChargeContactInfo
+): Charge | null => {
+  if (!isContractActive(contract) || !contract.proximoVencimento) {
     return null;
   }
 
-  const dueDate = startOfDay(new Date(client.proximoVencimento));
+  const dueDate = startOfDay(new Date(contract.proximoVencimento));
 
   return {
-    id: `${client.id}-${dueDate.toISOString().split('T')[0]}`,
-    clienteId: client.id,
-    clienteNome: client.nome,
-    valor: client.valorParcela,
+    id: `${contract.id}-${dueDate.toISOString().split('T')[0]}`,
+    clienteId: contract.id,
+    clienteNome: contact.customerName,
+    valor: contract.valorParcela,
     dataVencimento: dueDate.toISOString(),
     status: 'pendente',
-    parcela: (client.parcelasPagas || 0) + 1,
-    totalParcelas: client.parcelasTotais,
-    telefone: client.telefone,
+    parcela: (contract.parcelasPagas || 0) + 1,
+    totalParcelas: contract.parcelasTotais,
+    telefone: contact.customerPhone,
   };
 };
 
-export const canRegisterPayment = (client: Client): boolean => {
-  if (client.status === 'cancelado') return false;
-  const saldoDevedor = client.saldoDevedor ?? 0;
-  const parcelasRestantes = client.parcelasRestantes ?? 0;
+/** @deprecated Use buildPendingChargeForContract */
+export const buildPendingChargeForClient = buildPendingChargeForContract;
+
+export const canRegisterPayment = (contract: Contract): boolean => {
+  if (contract.status === 'cancelado') return false;
+  const saldoDevedor = contract.saldoDevedor ?? 0;
+  const parcelasRestantes = contract.parcelasRestantes ?? 0;
   return saldoDevedor > 0 && parcelasRestantes > 0;
 };
 
 // Progresso do contrato (fonte única para UI)
-export const getInstallmentProgress = (client: Client) => {
-  const total = client.parcelasTotais || 0;
-  const paid = client.parcelasPagas || 0;
-  const remaining = client.parcelasRestantes ?? Math.max(0, total - paid);
+export const getInstallmentProgress = (contract: Contract) => {
+  const total = contract.parcelasTotais || 0;
+  const paid = contract.parcelasPagas || 0;
+  const remaining = contract.parcelasRestantes ?? Math.max(0, total - paid);
   const percent = total > 0 ? Math.round((paid / total) * 100) : 0;
 
   return {
@@ -293,8 +309,8 @@ export const getInstallmentProgress = (client: Client) => {
     total,
     remaining,
     percent,
-    valorRecebido: client.valorRecebido || 0,
-    valorRestante: client.saldoDevedor || 0,
+    valorRecebido: contract.valorRecebido || 0,
+    valorRestante: contract.saldoDevedor || 0,
   };
 };
 
@@ -308,16 +324,15 @@ export const validateParcelasJaPagas = (
   return null;
 };
 
-// Calculate contract details automatically
 export const calculateContractDetails = (
-  client: Client,
+  contract: Contract,
   options?: { preserveProximoVencimento?: boolean }
-): Client => {
-  const { valorEmprestado, valorTotalReceber, valorParcela, frequencia, dataInicio } = client;
+): Contract => {
+  const { valorEmprestado, valorTotalReceber, valorParcela, frequencia, dataInicio } = contract;
 
   const lucroEsperado = valorTotalReceber - valorEmprestado;
   const parcelasTotais = Math.floor(valorTotalReceber / valorParcela);
-  const parcelasJaPagas = clampParcelasJaPagas(client.parcelasJaPagas, parcelasTotais);
+  const parcelasJaPagas = clampParcelasJaPagas(contract.parcelasJaPagas, parcelasTotais);
 
   const daysPerPeriod = getDaysFromFrequency(frequencia);
   const startDate = startOfDay(new Date(dataInicio));
@@ -334,8 +349,8 @@ export const calculateContractDetails = (
   let proximoVencimento: string;
   if (settled) {
     proximoVencimento = dataTermino;
-  } else if (options?.preserveProximoVencimento && client.proximoVencimento) {
-    proximoVencimento = startOfDay(new Date(client.proximoVencimento)).toISOString();
+  } else if (options?.preserveProximoVencimento && contract.proximoVencimento) {
+    proximoVencimento = startOfDay(new Date(contract.proximoVencimento)).toISOString();
   } else {
     proximoVencimento = calculateInitialProximoVencimento(
       dataInicio,
@@ -347,7 +362,7 @@ export const calculateContractDetails = (
   }
 
   return {
-    ...client,
+    ...contract,
     parcelasJaPagas,
     lucroEsperado,
     parcelasTotais,
@@ -357,48 +372,46 @@ export const calculateContractDetails = (
     valorRecebido,
     parcelasPagas,
     parcelasRestantes,
-    status: getContractStatus(client, {
+    status: getContractStatus(contract, {
       saldoDevedor,
       parcelasRestantes,
       proximoVencimento,
     }),
-    historicoPagamentos: client.historicoPagamentos || [],
+    historicoPagamentos: contract.historicoPagamentos || [],
   };
 };
 
-// Update client financial status based on payments
-export const updateClientFinancialStatus = (
-  client: Client,
+export const updateContractFinancialStatus = (
+  contract: Contract,
   payments: Payment[]
-): Client => {
-  const clientPayments = payments.filter(p => p.clienteId === client.id);
-  const initialReceived = getInitialValorRecebido(client);
-  const appPaymentsReceived = clientPayments.reduce((sum, p) => sum + p.valor, 0);
+): Contract => {
+  const contractPayments = payments.filter(p => p.clienteId === contract.id);
+  const initialReceived = getInitialValorRecebido(contract);
+  const appPaymentsReceived = contractPayments.reduce((sum, p) => sum + p.valor, 0);
   const valorRecebido = initialReceived + appPaymentsReceived;
 
-  const parcelasTotais = client.parcelasTotais || 0;
+  const parcelasTotais = contract.parcelasTotais || 0;
   const parcelasPagas = Math.min(
     parcelasTotais,
-    Math.floor(valorRecebido / client.valorParcela)
+    Math.floor(valorRecebido / contract.valorParcela)
   );
   const parcelasRestantes = parcelasTotais - parcelasPagas;
-  const saldoDevedor = Math.max(0, client.valorTotalReceber - valorRecebido);
+  const saldoDevedor = Math.max(0, contract.valorTotalReceber - valorRecebido);
   const settled = isContractSettled(saldoDevedor, parcelasRestantes);
 
   const proximoVencimento = settled
-    ? client.dataTermino
-    : client.proximoVencimento
-      ? startOfDay(new Date(client.proximoVencimento)).toISOString()
+    ? contract.dataTermino
+    : contract.proximoVencimento
+      ? startOfDay(new Date(contract.proximoVencimento)).toISOString()
       : calculateInitialProximoVencimento(
-          client.dataInicio,
-          client.frequencia,
+          contract.dataInicio,
+          contract.frequencia,
           parcelasPagas,
           false,
-          client.dataTermino
+          contract.dataTermino
         );
 
-  // Build payment history from payments
-  const sortedPayments = [...clientPayments].sort(
+  const sortedPayments = [...contractPayments].sort(
     (a, b) => new Date(a.dataPagamento).getTime() - new Date(b.dataPagamento).getTime()
   );
 
@@ -407,17 +420,17 @@ export const updateClientFinancialStatus = (
     valor: payment.valor,
     data: payment.dataPagamento.split('T')[0],
     hora: payment.dataPagamento.split('T')[1]?.split('.')[0] ?? '00:00:00',
-    parcelaNumero: (client.parcelasJaPagas ?? 0) + index + 1,
+    parcelaNumero: (contract.parcelasJaPagas ?? 0) + index + 1,
   }));
-  
+
   return {
-    ...client,
+    ...contract,
     valorRecebido,
     parcelasPagas,
     parcelasRestantes,
     saldoDevedor,
     proximoVencimento,
-    status: getContractStatus(client, {
+    status: getContractStatus(contract, {
       saldoDevedor,
       parcelasRestantes,
       proximoVencimento,
@@ -426,11 +439,14 @@ export const updateClientFinancialStatus = (
   };
 };
 
-export const applyPaymentToClient = (
-  client: Client,
+/** @deprecated Use updateContractFinancialStatus */
+export const updateClientFinancialStatus = updateContractFinancialStatus;
+
+export const applyPaymentToContract = (
+  contract: Contract,
   payments: Payment[]
-): Client => {
-  const updated = updateClientFinancialStatus(client, payments);
+): Contract => {
+  const updated = updateContractFinancialStatus(contract, payments);
 
   if (isContractSettled(updated.saldoDevedor, updated.parcelasRestantes)) {
     return {
@@ -441,14 +457,14 @@ export const applyPaymentToClient = (
   }
 
   const proximoVencimento = advanceProximoVencimento(
-    client.proximoVencimento,
-    client.frequencia
+    contract.proximoVencimento,
+    contract.frequencia
   );
 
   return {
     ...updated,
     proximoVencimento,
-    status: getContractStatus(client, {
+    status: getContractStatus(contract, {
       saldoDevedor: updated.saldoDevedor,
       parcelasRestantes: updated.parcelasRestantes,
       proximoVencimento,
@@ -456,16 +472,21 @@ export const applyPaymentToClient = (
   };
 };
 
-// Generate charges for clients automatically
-export const generateChargesForClients = (clients: Client[]): Charge[] => {
+/** @deprecated Use applyPaymentToContract */
+export const applyPaymentToClient = applyPaymentToContract;
+
+export const generateChargesForContracts = (
+  contracts: Contract[],
+  getContact: (contract: Contract) => ChargeContactInfo
+): Charge[] => {
   const charges: Charge[] = [];
 
-  clients.forEach(client => {
-    if (client.status === 'cancelado') return;
-    if (!isContractActive(client)) return;
-    if (!client.proximoVencimento || !client.parcelasTotais) return;
+  contracts.forEach(contract => {
+    if (contract.status === 'cancelado') return;
+    if (!isContractActive(contract)) return;
+    if (!contract.proximoVencimento || !contract.parcelasTotais) return;
 
-    const pendingCharge = buildPendingChargeForClient(client);
+    const pendingCharge = buildPendingChargeForContract(contract, getContact(contract));
     if (pendingCharge) {
       charges.push(pendingCharge);
     }
@@ -474,18 +495,23 @@ export const generateChargesForClients = (clients: Client[]): Charge[] => {
   return charges;
 };
 
-// Check for overdue clients
-export const getOverdueClients = (clients: Client[]): Client[] => {
-  const today = new Date();
-  
-  return clients.filter(client => {
-    if (!isContractActive(client)) return false;
-    if (!client.proximoVencimento) return false;
+/** @deprecated Use generateChargesForContracts */
+export const generateChargesForClients = generateChargesForContracts;
 
-    const nextDueDate = new Date(client.proximoVencimento);
+export const getOverdueContracts = (contracts: Contract[]): Contract[] => {
+  const today = new Date();
+
+  return contracts.filter(contract => {
+    if (!isContractActive(contract)) return false;
+    if (!contract.proximoVencimento) return false;
+
+    const nextDueDate = new Date(contract.proximoVencimento);
     return nextDueDate < today;
   });
 };
+
+/** @deprecated Use getOverdueContracts */
+export const getOverdueClients = getOverdueContracts;
 
 // Helper function to parse currency string to number
 export const parseCurrencyToNumber = (currencyString: string): number => {
@@ -505,28 +531,22 @@ export const formatCurrency = (value?: number): string => {
 
 // Calculate Carteira Total
 // Carteira Total = Sum of valorTotalReceber of ALL contracts
-export const carteiraTotal = (clients: Client[]): number => {
-  return clients.reduce((sum, c) => sum + (c.valorTotalReceber || 0), 0);
+export const carteiraTotal = (contracts: Contract[]): number => {
+  return contracts.reduce((sum, c) => sum + (c.valorTotalReceber || 0), 0);
 };
 
-// Calculate Capital Investido
-// Capital Investido = Sum of valorEmprestado of ALL contracts
-export const capitalInvestido = (clients: Client[]): number => {
-  return clients.reduce((sum, c) => sum + (c.valorEmprestado || 0), 0);
+export const capitalInvestido = (contracts: Contract[]): number => {
+  return contracts.reduce((sum, c) => sum + (c.valorEmprestado || 0), 0);
 };
 
-// Calculate Valor em Trânsito (A Receber)
-// Soma dos saldos devedores de contratos com saldo pendente
-export const valorEmTransito = (clients: Client[]): number => {
-  return clients
+export const valorEmTransito = (contracts: Contract[]): number => {
+  return contracts
     .filter(isContractActive)
     .reduce((sum, c) => sum + (c.saldoDevedor || 0), 0);
 };
 
-// Calculate Lucro Esperado
-// Lucro Esperado = Sum of lucroEsperado of ALL contracts
-export const lucroEsperadoTotal = (clients: Client[]): number => {
-  return clients.reduce((sum, c) => sum + (c.lucroEsperado || 0), 0);
+export const lucroEsperadoTotal = (contracts: Contract[]): number => {
+  return contracts.reduce((sum, c) => sum + (c.lucroEsperado || 0), 0);
 };
 
 // Calculate Recebido Hoje
@@ -568,18 +588,18 @@ export const recebidoUltimos30Dias = (payments: Payment[]): number => {
 
 export type ChargeDisplayFilter = 'today' | 'tomorrow' | 'overdue' | 'week';
 
-const getActivePendingCharges = (charges: Charge[], clients: Client[]): Charge[] => {
-  const activeClientIds = new Set(
-    clients.filter(isContractActive).map(client => client.id)
+const getActivePendingCharges = (charges: Charge[], contracts: Contract[]): Charge[] => {
+  const activeContractIds = new Set(
+    contracts.filter(isContractActive).map(contract => contract.id)
   );
 
   return charges.filter(
-    charge => charge.status === 'pendente' && activeClientIds.has(charge.clienteId)
+    charge => charge.status === 'pendente' && activeContractIds.has(charge.clienteId)
   );
 };
 
-export const getChargeSummary = (charges: Charge[], clients: Client[]) => {
-  const pending = getActivePendingCharges(charges, clients);
+export const getChargeSummary = (charges: Charge[], contracts: Contract[]) => {
+  const pending = getActivePendingCharges(charges, contracts);
 
   return {
     pendentes: pending.length,
@@ -591,7 +611,7 @@ export const getChargeSummary = (charges: Charge[], clients: Client[]) => {
 
 export const filterPendingChargesByPeriod = (
   charges: Charge[],
-  clients: Client[],
+  contracts: Contract[],
   filter: ChargeDisplayFilter
 ): Charge[] => {
   const today = startOfDay();
@@ -599,7 +619,7 @@ export const filterPendingChargesByPeriod = (
   nextWeek.setDate(today.getDate() + 7);
   nextWeek.setHours(23, 59, 59, 999);
 
-  const pending = getActivePendingCharges(charges, clients);
+  const pending = getActivePendingCharges(charges, contracts);
 
   const filtered = pending.filter(charge => {
     const dueDate = startOfDay(new Date(charge.dataVencimento));
@@ -658,68 +678,60 @@ export const groupPaymentsByMonth = (
 
 // Calculate Clientes Ativos
 // Quantidade de contratos ativos (ativo, pendente, atrasado)
-export const clientesAtivos = (clients: Client[]): number => {
-  return clients.filter(isContractActive).length;
+export const clientesAtivos = (contracts: Contract[]): number => {
+  return contracts.filter(isContractActive).length;
 };
 
-// Calculate Clientes Atrasados
-export const clientesAtrasados = (clients: Client[], charges: Charge[]): number => {
-  const overdueClientIds = new Set(
+export const clientesAtrasados = (contracts: Contract[], charges: Charge[]): number => {
+  const overdueContractIds = new Set(
     charges
       .filter(charge => charge.status === 'pendente' && isOverdue(charge.dataVencimento))
       .map(charge => charge.clienteId)
   );
 
-  return clients.filter(client => {
-    if (!isContractActive(client)) return false;
+  return contracts.filter(contract => {
+    if (!isContractActive(contract)) return false;
 
-    if (overdueClientIds.has(client.id)) {
+    if (overdueContractIds.has(contract.id)) {
       return true;
     }
 
-    return Boolean(client.proximoVencimento && isOverdue(client.proximoVencimento));
+    return Boolean(contract.proximoVencimento && isOverdue(contract.proximoVencimento));
   }).length;
 };
 
-// Calculate Clientes Quitados
-// Quantidade de contratos concluídos (saldoDevedor = 0)
-export const clientesQuitados = (clients: Client[]): number => {
-  return clients.filter(
+export const clientesQuitados = (contracts: Contract[]): number => {
+  return contracts.filter(
     c =>
       c.status !== 'cancelado' &&
       isContractSettled(c.saldoDevedor ?? 0, c.parcelasRestantes ?? 0)
   ).length;
 };
 
-// Calculate Taxa de Adimplência
-export const taxaAdimplencia = (clients: Client[], charges: Charge[]): number => {
-  const activeClients = clients.filter(isContractActive);
+export const taxaAdimplencia = (contracts: Contract[], charges: Charge[]): number => {
+  const activeContracts = contracts.filter(isContractActive);
 
-  if (activeClients.length === 0) {
+  if (activeContracts.length === 0) {
     return 100;
   }
 
-  const atrasados = clientesAtrasados(activeClients, charges);
-  return ((activeClients.length - atrasados) / activeClients.length) * 100;
+  const atrasados = clientesAtrasados(activeContracts, charges);
+  return ((activeContracts.length - atrasados) / activeContracts.length) * 100;
 };
 
-// Get contract status color
-// Returns color based on contract status
-export const getContractStatusColor = (client: Client, charges: Charge[]): string => {
-  if (client.status === 'quitado') return '#3B82F6'; // Blue - Quitado
-  if (client.status === 'atrasado') return '#EF4444'; // Red - Atrasado
-  
-  // Check if due today
-  if (client.proximoVencimento && isToday(client.proximoVencimento)) {
-    return '#F59E0B'; // Yellow - Vence hoje
+export const getContractStatusColor = (contract: Contract, _charges: Charge[]): string => {
+  if (contract.status === 'quitado') return '#3B82F6';
+  if (contract.status === 'atrasado') return '#EF4444';
+
+  if (contract.proximoVencimento && isToday(contract.proximoVencimento)) {
+    return '#F59E0B';
   }
-  
-  // Check if overdue
-  if (client.proximoVencimento && isOverdue(client.proximoVencimento)) {
-    return '#EF4444'; // Red - Atrasado
+
+  if (contract.proximoVencimento && isOverdue(contract.proximoVencimento)) {
+    return '#EF4444';
   }
-  
-  return '#10B981'; // Green - Em dia
+
+  return '#10B981';
 };
 
 // Get charge status color
@@ -741,95 +753,94 @@ export const getChargeStatusColor = (charge: Charge): string => {
 
 // Calculate all metrics at once
 export const calculateAllMetrics = (
-  clients: Client[],
+  contracts: Contract[],
   charges: Charge[],
-  loans: Loan[],
   payments: Payment[]
 ): FinancialMetrics => {
   return {
-    carteiraTotal: carteiraTotal(clients),
-    capitalInvestido: capitalInvestido(clients),
-    valorEmTransito: valorEmTransito(clients),
-    lucroEsperado: lucroEsperadoTotal(clients),
+    carteiraTotal: carteiraTotal(contracts),
+    capitalInvestido: capitalInvestido(contracts),
+    valorEmTransito: valorEmTransito(contracts),
+    lucroEsperado: lucroEsperadoTotal(contracts),
     recebidoHoje: recebidoHoje(payments),
     recebidoSemana: recebidoSemana(payments),
-    clientesAtivos: clientesAtivos(clients),
-    clientesAtrasados: clientesAtrasados(clients, charges),
-    clientesQuitados: clientesQuitados(clients),
-    taxaAdimplencia: taxaAdimplencia(clients, charges),
+    clientesAtivos: clientesAtivos(contracts),
+    clientesAtrasados: clientesAtrasados(contracts, charges),
+    clientesQuitados: clientesQuitados(contracts),
+    taxaAdimplencia: taxaAdimplencia(contracts, charges),
   };
 };
 
-// Get dashboard data (overdue, today's payments, etc.)
 export const getDashboardData = (
   charges: Charge[],
   payments: Payment[],
-  clients: Client[]
-): { clientesAtrasados: (Charge & { saldoDevedor?: number; diasAtraso?: number })[]; clientesHoje: Charge[]; pagosHoje: Payment[]; listaSemana: Charge[]; contratosConcluidos: Client[] } => {
+  contracts: Contract[]
+): {
+  clientesAtrasados: (Charge & { saldoDevedor?: number; diasAtraso?: number })[];
+  clientesHoje: Charge[];
+  pagosHoje: Payment[];
+  listaSemana: Charge[];
+  contratosConcluidos: Contract[];
+} => {
   const today = startOfDay();
-  
+
   const clientesAtrasados = charges.filter(
     c => c.status === 'pendente' && isOverdue(c.dataVencimento)
   ).map(charge => {
-    const client = clients.find(c => c.id === charge.clienteId);
-    if (!client || !isContractActive(client)) return null;
-    
-    // Calculate days overdue
+    const contract = contracts.find(c => c.id === charge.clienteId);
+    if (!contract || !isContractActive(contract)) return null;
+
     const dueDate = new Date(charge.dataVencimento);
     const diasAtraso = Math.floor((today.getTime() - dueDate.getTime()) / (1000 * 60 * 60 * 24));
-    
+
     return {
       ...charge,
-      saldoDevedor: client?.saldoDevedor,
+      saldoDevedor: contract?.saldoDevedor,
       diasAtraso,
     };
   }).filter(c => c !== null) as (Charge & { saldoDevedor?: number; diasAtraso?: number })[];
-  
-  // Deduplicate by client ID - keep only the most recent charge for each client
+
   const deduplicatedAtrasados = clientesAtrasados.filter((charge, index, self) =>
     index === self.findIndex(c => c.clienteId === charge.clienteId)
   );
-  
+
   const clientesHoje = charges.filter(
     c => {
-      const client = clients.find(cl => cl.id === c.clienteId);
-      if (!client || !isContractActive(client)) return false;
+      const contract = contracts.find(cl => cl.id === c.clienteId);
+      if (!contract || !isContractActive(contract)) return false;
       return c.status === 'pendente' && isToday(c.dataVencimento);
     }
   );
-  
-  // Deduplicate by client ID
+
   const deduplicatedHoje = clientesHoje.filter((charge, index, self) =>
     index === self.findIndex(c => c.clienteId === charge.clienteId)
   );
-  
+
   const pagosHoje = payments.filter(p => isToday(p.dataPagamento));
-  
-  // Lista da Semana - charges dos próximos 7 dias
+
   const nextWeek = new Date(today);
   nextWeek.setDate(today.getDate() + 7);
   nextWeek.setHours(23, 59, 59, 999);
-  
+
   const listaSemana = charges.filter(
     c => {
-      const client = clients.find(cl => cl.id === c.clienteId);
-      if (!client || !isContractActive(client)) return false;
+      const contract = contracts.find(cl => cl.id === c.clienteId);
+      if (!contract || !isContractActive(contract)) return false;
       const dueDate = startOfDay(new Date(c.dataVencimento));
       return c.status === 'pendente' && dueDate.getTime() > today.getTime() && dueDate.getTime() <= nextWeek.getTime();
     }
   ).sort((a, b) => new Date(a.dataVencimento).getTime() - new Date(b.dataVencimento).getTime());
-  
-  // Deduplicate by client ID
+
   const deduplicatedSemana = listaSemana.filter((charge, index, self) =>
     index === self.findIndex(c => c.clienteId === charge.clienteId)
   );
-  
-  const contratosConcluidos = clients.filter(
+
+  const contratosConcluidos = contracts.filter(
     c =>
       c.status !== 'cancelado' &&
       isContractSettled(c.saldoDevedor ?? 0, c.parcelasRestantes ?? 0)
   );
-  
+
   return {
     clientesAtrasados: deduplicatedAtrasados,
     clientesHoje: deduplicatedHoje,

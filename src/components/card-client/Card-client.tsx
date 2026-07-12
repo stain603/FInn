@@ -36,6 +36,7 @@ interface CardClienteProps {
   onEdit?: () => void;
   onMarkPayment?: () => void;
   onViewHistory?: () => void;
+  onRenew?: () => void;
   lucroEsperado?: number;
   valorRecebido?: number;
   parcelasTotais?: number;
@@ -70,6 +71,7 @@ function CardCliente({
   onEdit,
   onMarkPayment,
   onViewHistory,
+  onRenew,
 }: CardClienteProps) {
   const { t } = useLanguage();
   const [menuVisible, setMenuVisible] = useState(false);
@@ -238,6 +240,12 @@ function CardCliente({
               <Text style={styles.quickActionText}>{t('copyAddress')}</Text>
             </TouchableOpacity>
           ) : null}
+          {onRenew && status === 'quitado' && (
+            <TouchableOpacity style={[styles.quickActionBtn, styles.quickActionRenew]} onPress={onRenew}>
+              <Ionicons name="refresh-outline" size={16} color="#3B82F6" />
+              <Text style={[styles.quickActionText, { color: '#3B82F6' }]}>{t('renewContract')}</Text>
+            </TouchableOpacity>
+          )}
           {onMarkPayment && status !== 'quitado' && (
             <TouchableOpacity style={[styles.quickActionBtn, styles.quickActionPay]} onPress={handleQuickPayment}>
               <Ionicons name="cash-outline" size={16} color="#10B981" />
@@ -399,6 +407,12 @@ function CardCliente({
               <TouchableOpacity style={styles.menuItem} onPress={() => { setMenuVisible(false); onViewHistory(); }}>
                 <Ionicons name="list-outline" size={20} color="#8B5CF6" />
                 <Text style={styles.menuItemText}>{t('paymentHistory')}</Text>
+              </TouchableOpacity>
+            )}
+            {onRenew && status === 'quitado' && (
+              <TouchableOpacity style={styles.menuItem} onPress={() => { setMenuVisible(false); onRenew(); }}>
+                <Ionicons name="refresh-outline" size={20} color="#3B82F6" />
+                <Text style={styles.menuItemText}>{t('renewContract')}</Text>
               </TouchableOpacity>
             )}
             {onDelete && (
@@ -576,6 +590,10 @@ const styles = StyleSheet.create({
   quickActionPay: {
     borderColor: 'rgba(16, 185, 129, 0.25)',
     backgroundColor: 'rgba(16, 185, 129, 0.08)',
+  },
+  quickActionRenew: {
+    borderColor: 'rgba(59, 130, 246, 0.25)',
+    backgroundColor: 'rgba(59, 130, 246, 0.08)',
   },
   quickActionText: {
     color: '#9CA3AF',

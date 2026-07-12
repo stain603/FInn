@@ -1,3 +1,21 @@
+export function isMissingTableError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') {
+    return false;
+  }
+
+  const code = 'code' in error ? String(error.code) : '';
+  const message =
+    'message' in error && typeof error.message === 'string'
+      ? error.message
+      : '';
+
+  return (
+    code === '42P01' ||
+    message.includes('does not exist') ||
+    message.includes('Could not find the table')
+  );
+}
+
 export function mapSupabaseError(error: unknown): string {
   if (!error || typeof error !== 'object') {
     return 'Erro inesperado. Tente novamente.';

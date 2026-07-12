@@ -1,9 +1,31 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { supabase } from './supabase';
-import { Client, Charge, Loan, Payment } from '../types';
-import { migrateClientData } from './financialMetrics';
+import { Client, Charge, Payment } from '../types';
+import { Customer } from '../types/customer';
+import { Contract } from '../types/contract';
+import { mergeClients, mergeToClient, splitClient } from '../models/clientAdapter';
+import {
+  fetchCustomers,
+  upsertCustomer,
+  removeCustomer,
+  countContractsByCustomer,
+} from '../repositories/customerRepository';
+import {
+  fetchContracts,
+  upsertContract,
+  removeContract,
+  removeAllContracts,
+  removeAllCustomers,
+} from '../repositories/contractRepository';
+import { fetchLegacyClients } from '../repositories/legacyClientRepository';
+import {
+  resolveChargeContractId,
+  validatePaymentReferences,
+} from '../repositories/contractFinancialValidator';
+import { migrateLegacyClientData } from './financialMetrics';
+import { isMissingTableError } from '../utils/supabaseErrors';
 
-const MIGRATION_FLAG = '@finbolso_data_migrated_v1';
+const MIGRATION_FLAG = '@finbolso_data_migrated_v2';
 
 const LOCAL_STORAGE_KEYS = {
   CLIENTS: '@finbolso_clients',
@@ -62,66 +84,10 @@ function dueDateKey(value: string): string {
 
 function parseCompositeChargeId(
   id: string
-): { clienteId: string; dueDate: string } | null {
+): { contractId: string; dueDate: string } | null {
   const match = id.match(/^(.+)-(\d{4}-\d{2}-\d{2})$/);
   if (!match) return null;
-  return { clienteId: match[1], dueDate: match[2] };
-}
-
-// ---------------------------------------------------------------------------
-// Client mappers
-// ---------------------------------------------------------------------------
-
-function clientToRow(client: Client, userId: string) {
-  return {
-    id: client.id,
-    user_id: userId,
-    nome: client.nome,
-    telefone: client.telefone,
-    endereco: client.endereco ?? null,
-    observacao: client.observacao ?? null,
-    valor_emprestado: client.valorEmprestado,
-    valor_total_receber: client.valorTotalReceber,
-    valor_parcela: client.valorParcela,
-    parcelas_ja_pagas: client.parcelasJaPagas ?? 0,
-    frequencia: client.frequencia,
-    data_inicio: client.dataInicio,
-    data_termino: client.dataTermino,
-    proximo_vencimento: client.proximoVencimento,
-    lucro_esperado: client.lucroEsperado,
-    valor_recebido: client.valorRecebido,
-    saldo_devedor: client.saldoDevedor,
-    parcelas_totais: client.parcelasTotais,
-    parcelas_pagas: client.parcelasPagas,
-    parcelas_restantes: client.parcelasRestantes,
-    status: client.status,
-  };
-}
-
-function rowToClient(row: Record<string, unknown>): Client {
-  return {
-    id: row.id as string,
-    nome: row.nome as string,
-    telefone: row.telefone as string,
-    endereco: (row.endereco as string) || undefined,
-    observacao: (row.observacao as string) || undefined,
-    valorEmprestado: toNumber(row.valor_emprestado),
-    valorTotalReceber: toNumber(row.valor_total_receber),
-    valorParcela: toNumber(row.valor_parcela),
-    parcelasJaPagas: toNumber(row.parcelas_ja_pagas),
-    frequencia: row.frequencia as Client['frequencia'],
-    dataInicio: toIsoString(row.data_inicio),
-    dataTermino: toIsoString(row.data_termino),
-    proximoVencimento: toIsoString(row.proximo_vencimento),
-    lucroEsperado: toNumber(row.lucro_esperado),
-    valorRecebido: toNumber(row.valor_recebido),
-    saldoDevedor: toNumber(row.saldo_devedor),
-    parcelasTotais: toNumber(row.parcelas_totais),
-    parcelasPagas: toNumber(row.parcelas_pagas),
-    parcelasRestantes: toNumber(row.parcelas_restantes),
-    status: row.status as Client['status'],
-    historicoPagamentos: [],
-  };
+  return { contractId: match[1], dueDate: match[2] };
 }
 
 // ---------------------------------------------------------------------------
@@ -167,7 +133,7 @@ async function resolveChargeId(charge: Charge): Promise<string> {
     return charge.id;
   }
 
-  const existingId = await findChargeIdByClientAndDueDate(
+  const existingId = await findChargeIdByContractAndDueDate(
     charge.clienteId,
     charge.dataVencimento
   );
@@ -178,8 +144,8 @@ async function resolveChargeId(charge: Charge): Promise<string> {
 
   const parsed = parseCompositeChargeId(charge.id);
   if (parsed) {
-    const parsedExisting = await findChargeIdByClientAndDueDate(
-      parsed.clienteId,
+    const parsedExisting = await findChargeIdByContractAndDueDate(
+      parsed.contractId,
       parsed.dueDate
     );
     if (parsedExisting) {
@@ -190,8 +156,8 @@ async function resolveChargeId(charge: Charge): Promise<string> {
   return generateId();
 }
 
-async function findChargeIdByClientAndDueDate(
-  clienteId: string,
+async function findChargeIdByContractAndDueDate(
+  contractId: string,
   dataVencimento: string
 ): Promise<string | null> {
   const userId = await getUserId();
@@ -201,7 +167,7 @@ async function findChargeIdByClientAndDueDate(
     .from('charges')
     .select('id, data_vencimento')
     .eq('user_id', userId)
-    .eq('cliente_id', clienteId);
+    .eq('cliente_id', contractId);
 
   if (error) {
     throw error;
@@ -224,7 +190,7 @@ async function resolveChargeIdForDelete(id: string): Promise<string | null> {
     return null;
   }
 
-  return findChargeIdByClientAndDueDate(parsed.clienteId, parsed.dueDate);
+  return findChargeIdByContractAndDueDate(parsed.contractId, parsed.dueDate);
 }
 
 // ---------------------------------------------------------------------------
@@ -287,71 +253,63 @@ export async function migrateLocalDataIfNeeded(): Promise<void> {
     return;
   }
 
-  const clientIdMap = new Map<string, string>();
+  const contractIdMap = new Map<string, string>();
 
   for (const rawClient of localClients) {
-    const client = migrateClientData(rawClient);
-    const newId = generateId();
-    clientIdMap.set(client.id, newId);
+    const client = migrateLegacyClientData(rawClient);
+    const contractId = generateId();
+    const customerId = generateId();
+    contractIdMap.set(client.id, contractId);
 
-    const { error } = await supabase
-      .from('clients')
-      .insert(clientToRow({ ...client, id: newId }, userId));
+    const { customer, contract } = splitClient({
+      ...client,
+      id: contractId,
+      customerId,
+    });
 
-    if (error) {
-      throw error;
-    }
+    await upsertCustomer(customer, userId);
+    await upsertContract(contract, userId);
   }
 
   const chargeIdMap = new Map<string, string>();
 
   for (const charge of localCharges) {
-    const newClientId = clientIdMap.get(charge.clienteId);
-    if (!newClientId) {
+    const newContractId = contractIdMap.get(charge.clienteId);
+    if (!newContractId) {
       continue;
     }
 
     const newChargeId = generateId();
     chargeIdMap.set(charge.id, newChargeId);
 
-    const { error } = await supabase.from('charges').insert(
-      chargeToRow(
-        {
-          ...charge,
-          id: newChargeId,
-          clienteId: newClientId,
-        },
-        userId
-      )
-    );
+    const saved = await saveCharge({
+      ...charge,
+      id: newChargeId,
+      clienteId: newContractId,
+    });
 
-    if (error) {
-      throw error;
+    if (!saved) {
+      chargeIdMap.delete(charge.id);
     }
   }
 
   for (const payment of localPayments) {
-    const newClientId = clientIdMap.get(payment.clienteId);
+    const newContractId = contractIdMap.get(payment.clienteId);
     const newChargeId = chargeIdMap.get(payment.chargeId);
 
-    if (!newClientId || !newChargeId) {
+    if (!newContractId || !newChargeId) {
       continue;
     }
 
-    const { error } = await supabase.from('payments').insert(
-      paymentToRow(
-        {
-          ...payment,
-          id: generateId(),
-          clienteId: newClientId,
-          chargeId: newChargeId,
-        },
-        userId
-      )
-    );
+    const saved = await savePayment({
+      ...payment,
+      id: generateId(),
+      clienteId: newContractId,
+      chargeId: newChargeId,
+    });
 
-    if (error) {
-      throw error;
+    if (!saved) {
+      continue;
     }
   }
 
@@ -367,49 +325,240 @@ export async function migrateLocalDataIfNeeded(): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// Client operations
+// Migração da tabela legada `clients` → customers + contracts
+// Preserva o UUID do contrato para manter charges/payments vinculados.
+// ---------------------------------------------------------------------------
+
+async function fetchCustomersSafe(userId: string): Promise<Customer[]> {
+  try {
+    return await fetchCustomers(userId);
+  } catch (error) {
+    if (isMissingTableError(error)) {
+      return [];
+    }
+    throw error;
+  }
+}
+
+async function fetchContractsSafe(userId: string): Promise<Contract[]> {
+  try {
+    return await fetchContracts(userId);
+  } catch (error) {
+    if (isMissingTableError(error)) {
+      return [];
+    }
+    throw error;
+  }
+}
+
+function deriveFromLegacyClients(legacyClients: Client[]): {
+  customers: Customer[];
+  contracts: Contract[];
+} {
+  const customers: Customer[] = [];
+  const contracts: Contract[] = [];
+
+  for (const rawClient of legacyClients) {
+    const client = migrateLegacyClientData(rawClient);
+    const { customer, contract } = splitClient(client);
+    customers.push(customer);
+    contracts.push(contract);
+  }
+
+  return { customers, contracts };
+}
+
+function backfillMissingCustomers(
+  customers: Customer[],
+  contracts: Contract[],
+  legacyClients: Client[]
+): Customer[] {
+  const customerMap = new Map(customers.map(customer => [customer.id, customer]));
+  const legacyByContractId = new Map(legacyClients.map(client => [client.id, client]));
+  const result = [...customers];
+
+  for (const contract of contracts) {
+    const customerId = contract.customerId;
+    if (!customerId || customerMap.has(customerId)) {
+      continue;
+    }
+
+    const legacy = legacyByContractId.get(contract.id);
+    if (!legacy) {
+      continue;
+    }
+
+    const client = migrateLegacyClientData(legacy);
+    const customer: Customer = {
+      id: customerId,
+      nome: client.nome,
+      telefone: client.telefone,
+      endereco: client.endereco,
+      observacao: client.observacao,
+    };
+
+    result.push(customer);
+    customerMap.set(customer.id, customer);
+  }
+
+  return result;
+}
+
+async function migrateLegacyClientBatch(
+  userId: string,
+  legacyClients: Client[]
+): Promise<number> {
+  if (legacyClients.length === 0) {
+    return 0;
+  }
+
+  const existingContracts = await fetchContractsSafe(userId);
+  const existingContractIds = new Set(existingContracts.map(contract => contract.id));
+  const toMigrate = legacyClients.filter(client => !existingContractIds.has(client.id));
+
+  if (toMigrate.length === 0) {
+    return 0;
+  }
+
+  for (const rawClient of toMigrate) {
+    const client = migrateLegacyClientData(rawClient);
+    const customerId = generateId();
+    const contractId = client.id;
+
+    const { customer, contract } = splitClient({
+      ...client,
+      id: contractId,
+      customerId,
+    });
+
+    await upsertCustomer(customer, userId);
+    await upsertContract(contract, userId);
+  }
+
+  return toMigrate.length;
+}
+
+export async function migrateSupabaseClientsTableIfNeeded(): Promise<number> {
+  const userId = await getUserId();
+  const legacyClients = await fetchLegacyClients(userId);
+  return migrateLegacyClientBatch(userId, legacyClients);
+}
+
+export async function loadCustomersAndContracts(): Promise<{
+  customers: Customer[];
+  contracts: Contract[];
+}> {
+  const userId = await getUserId();
+  const legacyClients = await fetchLegacyClients(userId);
+
+  if (legacyClients.length > 0) {
+    try {
+      await migrateLegacyClientBatch(userId, legacyClients);
+    } catch (error) {
+      console.warn('Falha ao migrar clients legados para customers/contracts:', error);
+    }
+  }
+
+  let customers = await fetchCustomersSafe(userId);
+  let contracts = await fetchContractsSafe(userId);
+
+  if (customers.length === 0 && contracts.length === 0 && legacyClients.length > 0) {
+    return deriveFromLegacyClients(legacyClients);
+  }
+
+  if (legacyClients.length > 0) {
+    customers = backfillMissingCustomers(customers, contracts, legacyClients);
+  }
+
+  return { customers, contracts };
+}
+
+// ---------------------------------------------------------------------------
+// Customer operations
+// ---------------------------------------------------------------------------
+
+export const getCustomers = async (): Promise<Customer[]> => {
+  const userId = await getUserId();
+  return fetchCustomers(userId);
+};
+
+export const saveCustomer = async (customer: Customer): Promise<void> => {
+  const userId = await getUserId();
+  const id = isValidUuid(customer.id) ? customer.id : generateId();
+  await upsertCustomer({ ...customer, id }, userId);
+};
+
+export const deleteCustomer = async (id: string): Promise<void> => {
+  const userId = await getUserId();
+  await removeCustomer(id, userId);
+};
+
+// ---------------------------------------------------------------------------
+// Contract operations
+// ---------------------------------------------------------------------------
+
+export const getContracts = async (): Promise<Contract[]> => {
+  const userId = await getUserId();
+  return fetchContracts(userId);
+};
+
+export const saveContract = async (contract: Contract): Promise<void> => {
+  const userId = await getUserId();
+  const id = isValidUuid(contract.id) ? contract.id : generateId();
+  await upsertContract({ ...contract, id }, userId);
+};
+
+export const deleteContract = async (id: string): Promise<void> => {
+  const userId = await getUserId();
+  await removeContract(id, userId);
+};
+
+// ---------------------------------------------------------------------------
+// Composite Client operations (view layer — compatibilidade com telas)
 // ---------------------------------------------------------------------------
 
 export const getClients = async (): Promise<Client[]> => {
   const userId = await getUserId();
-
-  const { data, error } = await supabase
-    .from('clients')
-    .select('*')
-    .eq('user_id', userId)
-    .order('created_at', { ascending: true });
-
-  if (error) {
-    throw error;
-  }
-
-  return (data ?? []).map((row) => rowToClient(row));
+  const [customers, contracts] = await Promise.all([
+    fetchCustomers(userId),
+    fetchContracts(userId),
+  ]);
+  return mergeClients(customers, contracts);
 };
 
 export const saveClient = async (client: Client): Promise<void> => {
   const userId = await getUserId();
-  const id = isValidUuid(client.id) ? client.id : generateId();
+  const contractId = isValidUuid(client.id) ? client.id : generateId();
+  const customerId = client.customerId && isValidUuid(client.customerId)
+    ? client.customerId
+    : generateId();
 
-  const { error } = await supabase
-    .from('clients')
-    .upsert(clientToRow({ ...client, id }, userId));
+  const { customer, contract } = splitClient({
+    ...client,
+    id: contractId,
+    customerId,
+  });
 
-  if (error) {
-    throw error;
-  }
+  await upsertCustomer(customer, userId);
+  await upsertContract(contract, userId);
 };
 
 export const deleteClient = async (id: string): Promise<void> => {
   const userId = await getUserId();
 
-  const { error } = await supabase
-    .from('clients')
-    .delete()
-    .eq('id', id)
-    .eq('user_id', userId);
+  const contracts = await fetchContracts(userId);
+  const contract = contracts.find(item => item.id === id);
+  if (!contract) {
+    return;
+  }
 
-  if (error) {
-    throw error;
+  await removeContract(id, userId);
+
+  if (contract.customerId) {
+    const remaining = await countContractsByCustomer(contract.customerId, userId);
+    if (remaining === 0) {
+      await removeCustomer(contract.customerId, userId);
+    }
   }
 };
 
@@ -433,17 +582,41 @@ export const getCharges = async (): Promise<Charge[]> => {
   return (data ?? []).map((row) => rowToCharge(row));
 };
 
-export const saveCharge = async (charge: Charge): Promise<void> => {
+export const saveCharge = async (charge: Charge): Promise<boolean> => {
   const userId = await getUserId();
-  const id = await resolveChargeId(charge);
+
+  const contractId = await resolveChargeContractId(userId, charge);
+  if (!contractId) {
+    console.warn(
+      'Cobrança não salva: contrato inexistente.',
+      charge.clienteNome,
+      charge.clienteId
+    );
+    return false;
+  }
+
+  const chargeForStorage: Charge = {
+    ...charge,
+    clienteId: contractId,
+  };
+
+  const id = await resolveChargeId(chargeForStorage);
 
   const { error } = await supabase
     .from('charges')
-    .upsert(chargeToRow({ ...charge, id }, userId));
+    .upsert(chargeToRow({ ...chargeForStorage, id }, userId), { onConflict: 'id' });
 
   if (error) {
+    if (error.code === '42501') {
+      console.error(
+        'RLS bloqueou cobrança. Verifique se o contrato existe em public.contracts e se as políticas RLS estão atualizadas.',
+        { contractId, chargeId: id }
+      );
+    }
     throw error;
   }
+
+  return true;
 };
 
 export const deleteCharge = async (id: string): Promise<void> => {
@@ -459,22 +632,6 @@ export const deleteCharge = async (id: string): Promise<void> => {
   if (error) {
     throw error;
   }
-};
-
-// ---------------------------------------------------------------------------
-// Loan operations (legacy — always empty)
-// ---------------------------------------------------------------------------
-
-export const getLoans = async (): Promise<Loan[]> => {
-  return [];
-};
-
-export const saveLoan = async (_loan: Loan): Promise<void> => {
-  return;
-};
-
-export const deleteLoan = async (_id: string): Promise<void> => {
-  return;
 };
 
 // ---------------------------------------------------------------------------
@@ -497,9 +654,20 @@ export const getPayments = async (): Promise<Payment[]> => {
   return (data ?? []).map((row) => rowToPayment(row));
 };
 
-export const savePayment = async (payment: Payment): Promise<void> => {
+export const savePayment = async (payment: Payment): Promise<boolean> => {
   const userId = await getUserId();
   const id = isValidUuid(payment.id) ? payment.id : generateId();
+
+  const isValid = await validatePaymentReferences(userId, payment);
+  if (!isValid) {
+    console.warn(
+      'Pagamento não salvo: contrato ou cobrança inválidos.',
+      payment.clienteNome,
+      payment.clienteId,
+      payment.chargeId
+    );
+    return false;
+  }
 
   const { error } = await supabase
     .from('payments')
@@ -508,6 +676,8 @@ export const savePayment = async (payment: Payment): Promise<void> => {
   if (error) {
     throw error;
   }
+
+  return true;
 };
 
 export const deletePayment = async (id: string): Promise<void> => {
@@ -531,12 +701,8 @@ export const deletePayment = async (id: string): Promise<void> => {
 export const clearAllData = async (): Promise<void> => {
   const userId = await getUserId();
 
-  const { error } = await supabase
-    .from('clients')
-    .delete()
-    .eq('user_id', userId);
-
-  if (error) {
-    throw error;
-  }
+  await removeAllContracts(userId);
+  await removeAllCustomers(userId);
 };
+
+export { mergeToClient, splitClient, mergeClients };

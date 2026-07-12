@@ -16,14 +16,15 @@ import {
   formatDaysUntilDueLabel,
   isOverdue,
 } from "@/services/financialMetrics";
-import { Payment, Client } from "@/types";
+import { Payment } from "@/types";
+import { Contract } from "@/types/contract";
 
 interface PaymentHistoryModalProps {
   visible: boolean;
   onClose: () => void;
   payments: Payment[];
   clientName: string;
-  client?: Client;
+  contract?: Contract;
   isLoading?: boolean;
 }
 
@@ -32,12 +33,12 @@ export default function PaymentHistoryModal({
   onClose,
   payments,
   clientName,
-  client,
+  contract,
   isLoading = false,
 }: PaymentHistoryModalProps) {
   const { t } = useLanguage();
 
-  const progress = client ? getInstallmentProgress(client) : null;
+  const progress = contract ? getInstallmentProgress(contract) : null;
 
   const sortedPayments = useMemo(
     () =>
@@ -48,8 +49,8 @@ export default function PaymentHistoryModal({
   );
 
   const dueLabel =
-    client?.proximoVencimento && client.status !== 'quitado'
-      ? formatDaysUntilDueLabel(client.proximoVencimento)
+    contract?.proximoVencimento && contract.status !== 'quitado'
+      ? formatDaysUntilDueLabel(contract.proximoVencimento)
       : null;
 
   return (
@@ -76,28 +77,28 @@ export default function PaymentHistoryModal({
             </TouchableOpacity>
           </View>
 
-          {client && progress && (
+          {contract && progress && (
             <View style={styles.statsSection}>
               <Text style={styles.sectionTitle}>{t('financialSummary')}</Text>
 
               <View style={styles.summaryGrid}>
                 <View style={styles.summaryItem}>
                   <Text style={styles.summaryLabel}>{t('loanAmount')}</Text>
-                  <Text style={styles.summaryValue}>{formatCurrency(client.valorEmprestado)}</Text>
+                  <Text style={styles.summaryValue}>{formatCurrency(contract.valorEmprestado)}</Text>
                 </View>
                 <View style={styles.summaryItem}>
                   <Text style={styles.summaryLabel}>{t('totalReceive')}</Text>
-                  <Text style={styles.summaryValue}>{formatCurrency(client.valorTotalReceber)}</Text>
+                  <Text style={styles.summaryValue}>{formatCurrency(contract.valorTotalReceber)}</Text>
                 </View>
                 <View style={styles.summaryItem}>
                   <Text style={styles.summaryLabel}>{t('profit')}</Text>
                   <Text style={[styles.summaryValue, styles.profitColor]}>
-                    {formatCurrency(client.lucroEsperado)}
+                    {formatCurrency(contract.lucroEsperado)}
                   </Text>
                 </View>
                 <View style={styles.summaryItem}>
                   <Text style={styles.summaryLabel}>{t('installmentValue')}</Text>
-                  <Text style={styles.summaryValue}>{formatCurrency(client.valorParcela)}</Text>
+                  <Text style={styles.summaryValue}>{formatCurrency(contract.valorParcela)}</Text>
                 </View>
               </View>
 
@@ -132,12 +133,12 @@ export default function PaymentHistoryModal({
                   <Ionicons
                     name="calendar-outline"
                     size={16}
-                    color={client.proximoVencimento && isOverdue(client.proximoVencimento) ? '#EF4444' : '#9CA3AF'}
+                    color={contract.proximoVencimento && isOverdue(contract.proximoVencimento) ? '#EF4444' : '#9CA3AF'}
                   />
                   <Text
                     style={[
                       styles.dueText,
-                      client.proximoVencimento && isOverdue(client.proximoVencimento) && styles.dueTextOverdue,
+                      contract.proximoVencimento && isOverdue(contract.proximoVencimento) && styles.dueTextOverdue,
                     ]}
                   >
                     {dueLabel}
