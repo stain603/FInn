@@ -15,6 +15,7 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import CardCliente from "../../components/card-client/Card-client";
 import PaymentHistoryModal from "../../components/payment-history-modal/PaymentHistoryModal";
+import MarkPaymentModal from "../../components/mark-payment-modal";
 import ConfirmDialog from "../../components/base/confirm-dialog";
 import LoadingView from "../../components/base/loading-view";
 import FeedbackBanner from "../../components/base/feedback-banner";
@@ -30,7 +31,7 @@ import { triggerSuccessFeedback } from "@/utils/feedbackUtils";
 type StatusFilter = 'all' | 'ativo' | 'atrasado' | 'quitado';
 
 export default function Costumer() {
-  const { clients, contracts, addClient, deleteClient, updateClient, renewContract, registerClientPayment, payments, isLoading, loadError, refreshData } = useApp();
+  const { clients, contracts, addClient, deleteClient, updateClient, renewContract, registerClientPayments, payments, isLoading, loadError, refreshData } = useApp();
   const { t } = useLanguage();
   const [busca, setBusca] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
@@ -38,6 +39,8 @@ export default function Costumer() {
   const [isSaving, setIsSaving] = useState(false);
   const [modalVisivel, setModalVisivel] = useState(false);
   const [paymentHistoryVisible, setPaymentHistoryVisible] = useState(false);
+  const [markPaymentVisible, setMarkPaymentVisible] = useState(false);
+  const [paymentTargetClient, setPaymentTargetClient] = useState<Client | null>(null);
   const [selectedClient, setSelectedClient] = useState<Client | null>(null);
   const [isEditMode, setIsEditMode] = useState(false);
   const [isRenewMode, setIsRenewMode] = useState(false);
@@ -388,12 +391,9 @@ export default function Costumer() {
       onConfirm: async () => {
         try {
           await deleteClient(id);
-          setDialogConfig({
-            title: t('success'),
-            message: t('clientDeleted'),
-            onConfirm: () => setDialogVisible(false),
-          });
-          setDialogVisible(true);
+          setDialogVisible(false);
+          await triggerSuccessFeedback();
+          setFeedbackMessage(t('clientDeleted'));
         } catch (error) {
           setDialogConfig({
             title: t('error'),
@@ -401,6 +401,7 @@ export default function Costumer() {
             onConfirm: () => setDialogVisible(false),
           });
           setDialogVisible(true);
+          throw error;
         }
       },
       destructive: true,
@@ -408,7 +409,7 @@ export default function Costumer() {
     setDialogVisible(true);
   };
 
-  const handleMarcarPagamentoRapido = async (client: Client) => {
+  const handleMarcarPagamentoRapido = (client: Client) => {
     const contract = contracts.find(c => c.id === client.id);
     if (!contract || !canRegisterPayment(contract)) {
       setDialogConfig({
@@ -420,25 +421,32 @@ export default function Costumer() {
       return;
     }
 
-    setDialogConfig({
-      title: t('confirmPayment'),
-      message: `${t('markPayment')} ${formatCurrency(contract.valorParcela)} ${t('for')} ${client.nome}?`,
-      onConfirm: async () => {
-        try {
-          await registerClientPayment(client.id);
-          await triggerSuccessFeedback();
-          setFeedbackMessage(t('paymentRegistered'));
-        } catch (error: any) {
-          setDialogConfig({
-            title: t('error'),
-            message: error?.message || t('paymentError'),
-            onConfirm: () => setDialogVisible(false),
-          });
-          setDialogVisible(true);
-        }
-      },
-    });
-    setDialogVisible(true);
+    setPaymentTargetClient(client);
+    setMarkPaymentVisible(true);
+  };
+
+  const handleConfirmMarkPayments = async (count: number) => {
+    if (!paymentTargetClient) return;
+
+    try {
+      const registered = await registerClientPayments(paymentTargetClient.id, count);
+      await triggerSuccessFeedback();
+      setFeedbackMessage(
+        registered > 1
+          ? t('paymentsRegisteredCount', { count: registered })
+          : t('paymentRegistered')
+      );
+      setMarkPaymentVisible(false);
+      setPaymentTargetClient(null);
+    } catch (error: any) {
+      setDialogConfig({
+        title: t('error'),
+        message: error?.message || t('paymentError'),
+        onConfirm: () => setDialogVisible(false),
+      });
+      setDialogVisible(true);
+      throw error;
+    }
   };
 
   const renderClientCard = useCallback((item: Client) => (
@@ -818,13 +826,27 @@ export default function Costumer() {
         isLoading={isLoading}
       />
 
+      <MarkPaymentModal
+        visible={markPaymentVisible}
+        onClose={() => {
+          setMarkPaymentVisible(false);
+          setPaymentTargetClient(null);
+        }}
+        onConfirm={handleConfirmMarkPayments}
+        clientName={paymentTargetClient?.nome || ''}
+        contract={
+          paymentTargetClient
+            ? contracts.find(c => c.id === paymentTargetClient.id)
+            : undefined
+        }
+      />
+
       <ConfirmDialog
         visible={dialogVisible}
         title={dialogConfig?.title || ''}
         message={dialogConfig?.message || ''}
-        onConfirm={() => {
-          dialogConfig?.onConfirm();
-          setDialogVisible(false);
+        onConfirm={async () => {
+          await dialogConfig?.onConfirm();
         }}
         onCancel={() => setDialogVisible(false)}
         destructive={dialogConfig?.destructive}

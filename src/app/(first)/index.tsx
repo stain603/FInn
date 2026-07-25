@@ -8,6 +8,7 @@ import ClientsCard from "../../components/organisms/bento-grid/ClientCard";
 import StaggeredText from "../../components/organisms/animated-text";
 import ConfirmDialog from "../../components/base/confirm-dialog";
 import PaymentScreenModal from "../../components/payment-screen-modal";
+import MarkPaymentModal from "../../components/mark-payment-modal";
 import LoadingView from "../../components/base/loading-view";
 import FeedbackBanner from "../../components/base/feedback-banner";
 import RefreshDataButton from "../../components/base/refresh-data-button";
@@ -23,13 +24,26 @@ import {
   formatDaysUntilDueLabel,
   ChargeDisplayFilter,
   isOverdue,
+  countDueInstallments,
 } from "@/services/financialMetrics";
 import { getCustomerName } from "@/models/chargeContact";
 import { normalizePhoneForWhatsApp } from "@/utils/phoneUtils";
 import { triggerSuccessFeedback } from "@/utils/feedbackUtils";
+import { Contract } from "@/types/contract";
 
 export default function Home() {
-  const { dashboardData, markChargeAsPaid, isLoading, loadError, refreshData, charges, contracts, customers, metrics } = useApp();
+  const {
+    dashboardData,
+    markChargeAsPaid,
+    registerClientPayments,
+    isLoading,
+    loadError,
+    refreshData,
+    charges,
+    contracts,
+    customers,
+    metrics,
+  } = useApp();
   const { userName } = useAuth();
   const { t } = useLanguage();
 
@@ -41,6 +55,11 @@ export default function Home() {
     destructive?: boolean;
   } | null>(null);
   const [paymentModalVisible, setPaymentModalVisible] = useState(false);
+  const [markPaymentVisible, setMarkPaymentVisible] = useState(false);
+  const [paymentTarget, setPaymentTarget] = useState<{
+    clientName: string;
+    contract: Contract;
+  } | null>(null);
   const [chargeFilter, setChargeFilter] = useState<ChargeDisplayFilter>('today');
   const [paymentFeedback, setPaymentFeedback] = useState<string | null>(null);
 
@@ -87,25 +106,38 @@ export default function Home() {
       return;
     }
 
-    const mensagem = `Olá ${nome}! Passando para lembrar sobre o seu pagamento de ${formatCurrency(valor)} que está em atraso.`;
+    const mensagem = t('whatsappOverdueReminder', {
+      name: nome,
+      value: formatCurrency(valor),
+    });
     const url = `https://wa.me/${phone}?text=${encodeURIComponent(mensagem)}`;
     Linking.openURL(url).catch(() => {
       setDialogConfig({
         title: t('error'),
-        message: "Não foi possível abrir o WhatsApp.",
+        message: t('whatsappError'),
         onConfirm: () => setDialogVisible(false),
       });
       setDialogVisible(true);
     });
   }, [t]);
 
-  const marcarComoPago = useCallback(async (chargeId: string, clienteNome: string) => {
+  const marcarComoPago = useCallback(async (chargeId: string, clienteNome: string, clienteId: string) => {
+    const contract = contracts.find(item => item.id === clienteId);
+    const dueCount = contract ? countDueInstallments(contract) : 0;
+
+    if (contract && dueCount > 1) {
+      setPaymentTarget({ clientName: clienteNome, contract });
+      setMarkPaymentVisible(true);
+      return;
+    }
+
     setDialogConfig({
       title: t('confirmPayment'),
       message: t('markAsPaidMessage', { name: clienteNome }),
       onConfirm: async () => {
         try {
           await markChargeAsPaid(chargeId);
+          setDialogVisible(false);
           await triggerSuccessFeedback();
           setPaymentFeedback(t('paymentRegistered'));
         } catch (error: any) {
@@ -115,11 +147,36 @@ export default function Home() {
             onConfirm: () => setDialogVisible(false),
           });
           setDialogVisible(true);
+          throw error;
         }
       },
     });
     setDialogVisible(true);
-  }, [t, markChargeAsPaid]);
+  }, [t, markChargeAsPaid, contracts]);
+
+  const handleConfirmMarkPayments = useCallback(async (count: number) => {
+    if (!paymentTarget) return;
+
+    try {
+      const registered = await registerClientPayments(paymentTarget.contract.id, count);
+      await triggerSuccessFeedback();
+      setPaymentFeedback(
+        registered > 1
+          ? t('paymentsRegisteredCount', { count: registered })
+          : t('paymentRegistered')
+      );
+      setMarkPaymentVisible(false);
+      setPaymentTarget(null);
+    } catch (error: any) {
+      setDialogConfig({
+        title: t('error'),
+        message: error?.message || t('paymentError'),
+        onConfirm: () => setDialogVisible(false),
+      });
+      setDialogVisible(true);
+      throw error;
+    }
+  }, [paymentTarget, registerClientPayments, t]);
 
   if (isLoading) {
     return <LoadingView message={t('loading')} />;
@@ -154,7 +211,7 @@ export default function Home() {
             <Text style={styles.dateText}>{dataExtenso}</Text>
           </View>
           <View style={styles.headerActions}>
-            <RefreshDataButton />
+            <RefreshDataButton compact />
             <TouchableOpacity 
               style={styles.paymentsButton}
               onPress={() => setPaymentModalVisible(true)}
@@ -177,23 +234,23 @@ export default function Home() {
           <View style={styles.summaryRow}>
             <View style={styles.summaryChip}>
               <Text style={styles.summaryChipValue}>{metrics.clientesAtivos}</Text>
-              <Text style={styles.summaryChipLabel}>{t('activeClients')}</Text>
+              <Text style={styles.summaryChipLabel} numberOfLines={2}>{t('activeClients')}</Text>
             </View>
             <View style={styles.summaryChip}>
               <Text style={styles.summaryChipValue}>{metrics.clientesQuitados}</Text>
-              <Text style={styles.summaryChipLabel}>{t('completedContracts')}</Text>
+              <Text style={styles.summaryChipLabel} numberOfLines={2}>{t('completedContracts')}</Text>
             </View>
             <View style={styles.summaryChip}>
               <Text style={[styles.summaryChipValue, chargeSummary.pendentes > 0 && styles.summaryChipWarning]}>
                 {chargeSummary.pendentes}
               </Text>
-              <Text style={styles.summaryChipLabel}>{t('pendingCharges')}</Text>
+              <Text style={styles.summaryChipLabel} numberOfLines={2}>{t('pendingCharges')}</Text>
             </View>
             <View style={styles.summaryChip}>
               <Text style={[styles.summaryChipValue, chargeSummary.vencidas > 0 && styles.summaryChipDanger]}>
                 {chargeSummary.vencidas}
               </Text>
-              <Text style={styles.summaryChipLabel}>{t('overdueCharges')}</Text>
+              <Text style={styles.summaryChipLabel} numberOfLines={2}>{t('overdueCharges')}</Text>
             </View>
           </View>
         </View>
@@ -257,7 +314,7 @@ export default function Home() {
                       <Text style={[styles.customerValue, overdue && styles.overdueValue]}>{formatCurrency(c.valor)}</Text>
                       <TouchableOpacity
                         style={styles.paidButton}
-                        onPress={() => marcarComoPago(c.id, c.clienteNome)}
+                        onPress={() => marcarComoPago(c.id, c.clienteNome, c.clienteId)}
                       >
                         <Ionicons name="checkmark-circle" size={18} color="#10B981" />
                       </TouchableOpacity>
@@ -288,6 +345,8 @@ export default function Home() {
               {dashboardData.clientesAtrasados.map(c => {
                 const diasAtraso = c.diasAtraso ?? Math.abs(getDaysUntilDue(c.dataVencimento));
                 const statusColor = getChargeStatusColor(c);
+                const contract = contracts.find(item => item.id === c.clienteId);
+                const dueCount = contract ? countDueInstallments(contract) : 1;
                 return (
                   <View key={c.id} style={styles.overdueCard}>
                     <View style={styles.overdueLeft}>
@@ -295,8 +354,13 @@ export default function Home() {
                         <View style={[styles.statusIndicator, { backgroundColor: statusColor }]} />
                       </View>
                       <View>
-                        <Text style={styles.customerName}>{c.clienteNome}</Text>
+                        <Text style={styles.customerName} numberOfLines={1}>{c.clienteNome}</Text>
                         <Text style={styles.customerMeta}>{t('overdueBy', { days: diasAtraso })}</Text>
+                        {dueCount > 1 && (
+                          <Text style={styles.customerMeta}>
+                            {t('dueInstallments')}: {dueCount}
+                          </Text>
+                        )}
                         {c.saldoDevedor !== undefined && (
                           <Text style={styles.customerMeta}>{t('balance')}: {formatCurrency(c.saldoDevedor)}</Text>
                         )}
@@ -307,7 +371,7 @@ export default function Home() {
                       <View style={styles.overdueActions}>
                         <TouchableOpacity
                           style={styles.paidButton}
-                          onPress={() => marcarComoPago(c.id, c.clienteNome)}
+                          onPress={() => marcarComoPago(c.id, c.clienteNome, c.clienteId)}
                         >
                           <Ionicons name="checkmark-circle" size={18} color="#10B981" />
                         </TouchableOpacity>
@@ -348,7 +412,7 @@ export default function Home() {
                         <View style={[styles.statusIndicator, { backgroundColor: statusColor }]} />
                       </View>
                       <View>
-                        <Text style={styles.customerName}>{c.clienteNome}</Text>
+                        <Text style={styles.customerName} numberOfLines={1}>{c.clienteNome}</Text>
                         <Text style={styles.customerMeta}>{t('dueToday')}</Text>
                       </View>
                     </View>
@@ -356,7 +420,7 @@ export default function Home() {
                       <Text style={styles.customerValue}>{formatCurrency(c.valor)}</Text>
                       <TouchableOpacity
                         style={styles.paidButton}
-                        onPress={() => marcarComoPago(c.id, c.clienteNome)}
+                        onPress={() => marcarComoPago(c.id, c.clienteNome, c.clienteId)}
                       >
                         <Ionicons name="checkmark-circle" size={18} color="#10B981" />
                       </TouchableOpacity>
@@ -389,9 +453,11 @@ export default function Home() {
                         <View style={[styles.statusIndicator, { backgroundColor: statusColor }]} />
                       </View>
                       <View>
-                        <Text style={styles.customerName}>{c.clienteNome}</Text>
+                        <Text style={styles.customerName} numberOfLines={1}>{c.clienteNome}</Text>
                         <Text style={styles.customerMeta}>
-                          {diasAteVencimento === 1 ? 'Amanhã' : `Em ${diasAteVencimento} dias`}
+                          {diasAteVencimento === 1
+                            ? t('chargeFilterTomorrow')
+                            : t('dueInDays', { days: diasAteVencimento })}
                         </Text>
                       </View>
                     </View>
@@ -426,7 +492,7 @@ export default function Home() {
                       <Ionicons name="checkmark-circle" size={20} color="#10B981" />
                     </View>
                     <View>
-                      <Text style={styles.customerName}>{p.clienteNome}</Text>
+                      <Text style={styles.customerName} numberOfLines={1}>{p.clienteNome}</Text>
                       <Text style={styles.customerMeta}>
                         {t('paidAt', { time: new Date(p.dataPagamento).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) })}
                       </Text>
@@ -454,7 +520,7 @@ export default function Home() {
                       <Ionicons name="ribbon" size={20} color="#10B981" />
                     </View>
                     <View>
-                      <Text style={styles.customerName}>{getCustomerName(customers, c)}</Text>
+                      <Text style={styles.customerName} numberOfLines={1}>{getCustomerName(customers, c)}</Text>
                       <Text style={styles.customerMeta}>
                         {t('contractValue')}: {formatCurrency(c.valorTotalReceber)}
                       </Text>
@@ -498,7 +564,6 @@ export default function Home() {
         message={dialogConfig?.message || ''}
         onConfirm={async () => {
           await dialogConfig?.onConfirm();
-          setDialogVisible(false);
         }}
         onCancel={() => setDialogVisible(false)}
         destructive={dialogConfig?.destructive}
@@ -507,6 +572,17 @@ export default function Home() {
       <PaymentScreenModal
         visible={paymentModalVisible}
         onClose={() => setPaymentModalVisible(false)}
+      />
+
+      <MarkPaymentModal
+        visible={markPaymentVisible}
+        onClose={() => {
+          setMarkPaymentVisible(false);
+          setPaymentTarget(null);
+        }}
+        onConfirm={handleConfirmMarkPayments}
+        clientName={paymentTarget?.clientName || ''}
+        contract={paymentTarget?.contract}
       />
     </>
   );
@@ -561,15 +637,17 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     marginTop: 65,
-    marginBottom: 30,
+    marginBottom: 24,
+    gap: 12,
   },
   headerActions: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
+    flexShrink: 0,
   },
   paymentsButton: {
-    backgroundColor: 'rgba(37, 99, 235, 0.2)',
+    backgroundColor: 'rgba(37, 99, 235, 0.15)',
     width: 40,
     height: 40,
     borderRadius: 20,
@@ -579,7 +657,9 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(37, 99, 235, 0.3)',
   },
   welcomeContainer: {
-    marginBottom: 10,
+    flex: 1,
+    minWidth: 0,
+    marginRight: 4,
   },
   welcomeText: {
     color: '#FFF',
@@ -594,12 +674,13 @@ const styles = StyleSheet.create({
     textTransform: 'capitalize',
   },
   bentoSection: {
-    gap: 16,
-    marginBottom: 35,
+    gap: 14,
+    marginBottom: 28,
   },
   rowCards: {
     flexDirection: "row",
-    gap: 16,
+    alignItems: "stretch",
+    gap: 12,
   },
   listsContainer: {
     gap: 28,
@@ -634,15 +715,19 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     flex: 1,
+    minWidth: 0,
+    marginRight: 8,
   },
   customerCardRight: {
     alignItems: 'flex-end',
     gap: 8,
+    flexShrink: 0,
   },
   customerName: {
     color: '#FFF',
     fontSize: 15,
     fontWeight: '600',
+    flexShrink: 1,
   },
   customerMeta: {
     color: '#6B7280',
@@ -657,7 +742,9 @@ const styles = StyleSheet.create({
   listHeader: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexWrap: 'wrap',
     gap: 8,
+    marginBottom: 2,
   },
   alertBadge: {
     backgroundColor: 'rgba(239, 68, 68, 0.15)',
@@ -806,13 +893,17 @@ const styles = StyleSheet.create({
   summaryRow: {
     flexDirection: 'row',
     gap: 8,
+    alignItems: 'stretch',
   },
   summaryChip: {
     flex: 1,
+    minWidth: 0,
     backgroundColor: '#111827',
     borderRadius: 12,
-    padding: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 6,
     alignItems: 'center',
+    justifyContent: 'center',
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.05)',
   },
@@ -833,6 +924,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     marginTop: 4,
     textAlign: 'center',
+    lineHeight: 12,
   },
   chargeFilterSection: {
     gap: 12,

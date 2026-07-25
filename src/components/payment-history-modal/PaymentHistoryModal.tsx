@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import React, { useMemo, useState } from "react";
 import {
   View,
   Text,
@@ -10,14 +10,19 @@ import {
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useLanguage } from "@/contexts/LanguageContext";
+import { useApp } from "@/contexts/AppContext";
+import ConfirmDialog from "@/components/base/confirm-dialog";
 import {
   formatCurrency,
   getInstallmentProgress,
   formatDaysUntilDueLabel,
+  getPaymentDelayDays,
   isOverdue,
+  parseToLocalDate,
 } from "@/services/financialMetrics";
 import { Payment } from "@/types";
 import { Contract } from "@/types/contract";
+import { triggerSuccessFeedback } from "@/utils/feedbackUtils";
 
 interface PaymentHistoryModalProps {
   visible: boolean;
@@ -37,6 +42,14 @@ export default function PaymentHistoryModal({
   isLoading = false,
 }: PaymentHistoryModalProps) {
   const { t } = useLanguage();
+  const { charges, undoPayment } = useApp();
+  const [dialogVisible, setDialogVisible] = useState(false);
+  const [dialogConfig, setDialogConfig] = useState<{
+    title: string;
+    message: string;
+    onConfirm: () => void;
+    destructive?: boolean;
+  } | null>(null);
 
   const progress = contract ? getInstallmentProgress(contract) : null;
 
@@ -48,10 +61,46 @@ export default function PaymentHistoryModal({
     [payments]
   );
 
+  const latestPaymentId = sortedPayments[0]?.id;
+
   const dueLabel =
     contract?.proximoVencimento && contract.status !== 'quitado'
       ? formatDaysUntilDueLabel(contract.proximoVencimento)
       : null;
+
+  const formatShortDate = (dateString: string) =>
+    parseToLocalDate(dateString).toLocaleDateString('pt-BR', {
+      day: '2-digit',
+      month: '2-digit',
+      year: '2-digit',
+    });
+
+  const handleUndo = (payment: Payment) => {
+    setDialogConfig({
+      title: t('undoPaymentTitle'),
+      message: t('undoPaymentMessage', {
+        name: clientName,
+        value: formatCurrency(payment.valor),
+      }),
+      destructive: true,
+      onConfirm: async () => {
+        try {
+          await undoPayment(payment.id);
+          setDialogVisible(false);
+          await triggerSuccessFeedback();
+        } catch (error: any) {
+          setDialogConfig({
+            title: t('error'),
+            message: error?.message || t('undoPaymentError'),
+            onConfirm: () => setDialogVisible(false),
+          });
+          setDialogVisible(true);
+          throw error;
+        }
+      },
+    });
+    setDialogVisible(true);
+  };
 
   return (
     <Modal
@@ -169,31 +218,81 @@ export default function PaymentHistoryModal({
           ) : (
             <ScrollView style={styles.scrollContent} showsVerticalScrollIndicator={false}>
               <Text style={styles.paymentsListTitle}>{t('paymentsList')}</Text>
-              {sortedPayments.map((payment) => (
-                <View key={payment.id} style={styles.paymentCard}>
-                  <View style={styles.paymentLeft}>
-                    <View style={styles.paymentIcon}>
-                      <Ionicons name="checkmark-circle" size={20} color="#10B981" />
+              {sortedPayments.map((payment) => {
+                const charge = charges.find(item => item.id === payment.chargeId);
+                const dueDate = charge?.dataVencimento;
+                const delayDays = dueDate
+                  ? getPaymentDelayDays(dueDate, payment.dataPagamento)
+                  : 0;
+                const paidAt = parseToLocalDate(payment.dataPagamento);
+                const canUndo = payment.id === latestPaymentId;
+
+                return (
+                  <View key={payment.id} style={styles.paymentCard}>
+                    <View style={styles.paymentTop}>
+                      <View style={styles.paymentLeft}>
+                        <View style={styles.paymentIcon}>
+                          <Ionicons name="checkmark-circle" size={20} color="#10B981" />
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.paymentDate}>
+                            {formatShortDate(payment.dataPagamento)}
+                            {' • '}
+                            {paidAt.toLocaleTimeString('pt-BR', {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </Text>
+                          <View style={styles.statusBadge}>
+                            <Text style={styles.statusBadgeText}>{t('statusPaidCharge')}</Text>
+                          </View>
+                        </View>
+                      </View>
+                      <Text style={styles.paymentValue}>{formatCurrency(payment.valor)}</Text>
                     </View>
-                    <View>
-                      <Text style={styles.paymentDate}>
-                        {new Date(payment.dataPagamento).toLocaleDateString('pt-BR', {
-                          day: '2-digit',
-                          month: '2-digit',
-                          year: '2-digit',
-                        })}
-                      </Text>
-                      <Text style={styles.paymentTime}>
-                        {new Date(payment.dataPagamento).toLocaleTimeString('pt-BR', {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
-                      </Text>
+
+                    <View style={styles.detailsGrid}>
+                      {dueDate && (
+                        <View style={styles.detailItem}>
+                          <Text style={styles.detailLabel}>{t('dueDateLabel')}</Text>
+                          <Text style={styles.detailValue}>{formatShortDate(dueDate)}</Text>
+                        </View>
+                      )}
+                      <View style={styles.detailItem}>
+                        <Text style={styles.detailLabel}>{t('delayLabel')}</Text>
+                        <Text
+                          style={[
+                            styles.detailValue,
+                            delayDays > 0 ? styles.delayValue : styles.onTimeValue,
+                          ]}
+                        >
+                          {delayDays > 0
+                            ? t('delayDays', { days: delayDays })
+                            : t('onTimePayment')}
+                        </Text>
+                      </View>
+                      {charge?.parcela && charge?.totalParcelas && (
+                        <View style={styles.detailItem}>
+                          <Text style={styles.detailLabel}>{t('installments')}</Text>
+                          <Text style={styles.detailValue}>
+                            {charge.parcela}/{charge.totalParcelas}
+                          </Text>
+                        </View>
+                      )}
                     </View>
+
+                    {canUndo && (
+                      <TouchableOpacity
+                        style={styles.undoButton}
+                        onPress={() => handleUndo(payment)}
+                      >
+                        <Ionicons name="arrow-undo-outline" size={16} color="#F59E0B" />
+                        <Text style={styles.undoButtonText}>{t('undoPayment')}</Text>
+                      </TouchableOpacity>
+                    )}
                   </View>
-                  <Text style={styles.paymentValue}>{formatCurrency(payment.valor)}</Text>
-                </View>
-              ))}
+                );
+              })}
             </ScrollView>
           )}
 
@@ -204,6 +303,17 @@ export default function PaymentHistoryModal({
           </View>
         </View>
       </View>
+
+      <ConfirmDialog
+        visible={dialogVisible}
+        title={dialogConfig?.title || ''}
+        message={dialogConfig?.message || ''}
+        onConfirm={async () => {
+          await dialogConfig?.onConfirm();
+        }}
+        onCancel={() => setDialogVisible(false)}
+        destructive={dialogConfig?.destructive}
+      />
     </Modal>
   );
 }
@@ -397,17 +507,22 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(255, 255, 255, 0.03)",
     borderRadius: 12,
     padding: 16,
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
     marginBottom: 12,
     borderWidth: 1,
     borderColor: "rgba(255, 255, 255, 0.05)",
+  },
+  paymentTop: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "flex-start",
+    marginBottom: 12,
   },
   paymentLeft: {
     flexDirection: "row",
     alignItems: "center",
     gap: 12,
+    flex: 1,
+    marginRight: 8,
   },
   paymentIcon: {
     backgroundColor: "rgba(16, 185, 129, 0.15)",
@@ -419,15 +534,67 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: "600",
   },
-  paymentTime: {
-    color: "#6B7280",
-    fontSize: 12,
-    marginTop: 2,
+  statusBadge: {
+    alignSelf: 'flex-start',
+    marginTop: 4,
+    backgroundColor: 'rgba(16, 185, 129, 0.12)',
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
+  statusBadgeText: {
+    color: '#10B981',
+    fontSize: 11,
+    fontWeight: '700',
   },
   paymentValue: {
     color: "#10B981",
     fontSize: 15,
     fontWeight: "700",
+  },
+  detailsGrid: {
+    gap: 6,
+    paddingTop: 4,
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(255, 255, 255, 0.05)',
+  },
+  detailItem: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  detailLabel: {
+    color: '#6B7280',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  detailValue: {
+    color: '#D1D5DB',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  delayValue: {
+    color: '#EF4444',
+  },
+  onTimeValue: {
+    color: '#10B981',
+  },
+  undoButton: {
+    marginTop: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 10,
+    borderRadius: 10,
+    backgroundColor: 'rgba(245, 158, 11, 0.1)',
+    borderWidth: 1,
+    borderColor: 'rgba(245, 158, 11, 0.25)',
+  },
+  undoButtonText: {
+    color: '#F59E0B',
+    fontSize: 13,
+    fontWeight: '700',
   },
   modalFooter: {
     padding: 20,

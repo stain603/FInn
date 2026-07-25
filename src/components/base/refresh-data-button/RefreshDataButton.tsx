@@ -98,6 +98,7 @@ const styles = StyleSheet.create({
     paddingVertical: 0,
     borderRadius: 20,
     justifyContent: 'center',
+    alignItems: 'center',
   },
   buttonCompactSuccess: {
     backgroundColor: 'rgba(16, 185, 129, 0.15)',

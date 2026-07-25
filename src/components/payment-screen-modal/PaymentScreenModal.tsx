@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   View,
   Text,
@@ -11,13 +11,19 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { useApp } from '@/contexts/AppContext';
+import ConfirmDialog from '@/components/base/confirm-dialog';
 import {
   formatCurrency,
+  getPaymentDelayDays,
   isToday,
   isCurrentMonth,
+  parseToLocalDate,
   recebidoUltimos30Dias,
   groupPaymentsByMonth,
+  startOfDay,
 } from '@/services/financialMetrics';
+import { Payment } from '@/types';
+import { triggerSuccessFeedback } from '@/utils/feedbackUtils';
 
 type FilterType = 'all' | 'today' | 'week' | 'month' | 'year' | 'custom';
 
@@ -28,46 +34,73 @@ interface PaymentScreenModalProps {
 
 export default function PaymentScreenModal({ visible, onClose }: PaymentScreenModalProps) {
   const { t } = useLanguage();
-  const { payments } = useApp();
+  const { payments, charges, undoPayment } = useApp();
   const [filter, setFilter] = useState<FilterType>('all');
   const [customStartDate, setCustomStartDate] = useState('');
   const [customEndDate, setCustomEndDate] = useState('');
+  const [dialogVisible, setDialogVisible] = useState(false);
+  const [dialogConfig, setDialogConfig] = useState<{
+    title: string;
+    message: string;
+    onConfirm: () => void;
+    destructive?: boolean;
+  } | null>(null);
+
+  const latestPaymentIds = useMemo(() => {
+    const latestByClient = new Map<string, string>();
+    const sorted = [...payments].sort(
+      (a, b) => new Date(b.dataPagamento).getTime() - new Date(a.dataPagamento).getTime()
+    );
+    sorted.forEach(payment => {
+      if (!latestByClient.has(payment.clienteId)) {
+        latestByClient.set(payment.clienteId, payment.id);
+      }
+    });
+    return new Set(latestByClient.values());
+  }, [payments]);
 
   const filteredPayments = useMemo(() => {
     const today = new Date();
-    const sevenDaysAgo = new Date(today);
-    sevenDaysAgo.setDate(today.getDate() - 7);
+    const sevenDaysAgo = startOfDay();
+    sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
 
-    const yearStart = new Date(today.getFullYear(), 0, 1);
-    const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
+    const yearStart = startOfDay(new Date(today.getFullYear(), 0, 1));
+    const sortDesc = (list: Payment[]) =>
+      [...list].sort(
+        (a, b) => new Date(b.dataPagamento).getTime() - new Date(a.dataPagamento).getTime()
+      );
 
     switch (filter) {
       case 'today':
-        return payments.filter(p => isToday(p.dataPagamento));
+        return sortDesc(payments.filter(p => isToday(p.dataPagamento)));
       case 'week':
-        return payments.filter(p => {
-          const paymentDate = new Date(p.dataPagamento);
-          return paymentDate >= sevenDaysAgo && paymentDate <= today;
-        });
-      case 'month':
-        return payments.filter(p => isCurrentMonth(p.dataPagamento));
-      case 'year':
-        return payments.filter(p => {
-          const paymentDate = new Date(p.dataPagamento);
-          return paymentDate >= yearStart && paymentDate <= today;
-        });
-      case 'custom':
-        if (!customStartDate || !customEndDate) return payments;
-        return payments.filter(p => {
-          const paymentDate = new Date(p.dataPagamento);
-          const start = new Date(customStartDate);
-          const end = new Date(customEndDate);
-          return paymentDate >= start && paymentDate <= end;
-        });
-      default:
-        return [...payments].sort(
-          (a, b) => new Date(b.dataPagamento).getTime() - new Date(a.dataPagamento).getTime()
+        return sortDesc(
+          payments.filter(p => {
+            const paymentDate = parseToLocalDate(p.dataPagamento);
+            return paymentDate >= sevenDaysAgo && paymentDate <= today;
+          })
         );
+      case 'month':
+        return sortDesc(payments.filter(p => isCurrentMonth(p.dataPagamento)));
+      case 'year':
+        return sortDesc(
+          payments.filter(p => {
+            const paymentDate = parseToLocalDate(p.dataPagamento);
+            return paymentDate >= yearStart && paymentDate <= today;
+          })
+        );
+      case 'custom':
+        if (!customStartDate || !customEndDate) return sortDesc(payments);
+        return sortDesc(
+          payments.filter(p => {
+            const paymentKey = startOfDay(parseToLocalDate(p.dataPagamento)).getTime();
+            const start = startOfDay(parseToLocalDate(customStartDate)).getTime();
+            const end = startOfDay(parseToLocalDate(customEndDate)).getTime();
+            return paymentKey >= start && paymentKey <= end;
+          })
+        );
+      default:
+        return sortDesc(payments);
     }
   }, [payments, filter, customStartDate, customEndDate]);
 
@@ -78,8 +111,8 @@ export default function PaymentScreenModal({ visible, onClose }: PaymentScreenMo
 
   const statistics = useMemo(() => {
     const today = new Date();
-    const sevenDaysAgo = new Date(today);
-    sevenDaysAgo.setDate(today.getDate() - 7);
+    const sevenDaysAgo = startOfDay();
+    sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
 
     const totalToday = payments
       .filter(p => isToday(p.dataPagamento))
@@ -87,7 +120,7 @@ export default function PaymentScreenModal({ visible, onClose }: PaymentScreenMo
 
     const totalWeek = payments
       .filter(p => {
-        const paymentDate = new Date(p.dataPagamento);
+        const paymentDate = parseToLocalDate(p.dataPagamento);
         return paymentDate >= sevenDaysAgo && paymentDate <= today;
       })
       .reduce((sum, p) => sum + p.valor, 0);
@@ -101,6 +134,43 @@ export default function PaymentScreenModal({ visible, onClose }: PaymentScreenMo
     return { totalToday, totalWeek, totalMonth, totalLast30Days };
   }, [payments]);
 
+  const getPaymentDetails = (payment: Payment) => {
+    const charge = charges.find(item => item.id === payment.chargeId);
+    const dueDate = charge?.dataVencimento;
+    const delayDays = dueDate
+      ? getPaymentDelayDays(dueDate, payment.dataPagamento)
+      : 0;
+
+    return { charge, dueDate, delayDays };
+  };
+
+  const handleUndo = (payment: Payment) => {
+    setDialogConfig({
+      title: t('undoPaymentTitle'),
+      message: t('undoPaymentMessage', {
+        name: payment.clienteNome,
+        value: formatCurrency(payment.valor),
+      }),
+      destructive: true,
+      onConfirm: async () => {
+        try {
+          await undoPayment(payment.id);
+          setDialogVisible(false);
+          await triggerSuccessFeedback();
+        } catch (error: any) {
+          setDialogConfig({
+            title: t('error'),
+            message: error?.message || t('undoPaymentError'),
+            onConfirm: () => setDialogVisible(false),
+          });
+          setDialogVisible(true);
+          throw error;
+        }
+      },
+    });
+    setDialogVisible(true);
+  };
+
   const FilterButton = ({ type, label }: { type: FilterType; label: string }) => (
     <TouchableOpacity
       style={[styles.filterButton, filter === type && styles.filterButtonActive]}
@@ -111,6 +181,13 @@ export default function PaymentScreenModal({ visible, onClose }: PaymentScreenMo
       </Text>
     </TouchableOpacity>
   );
+
+  const formatShortDate = (dateString: string) =>
+    parseToLocalDate(dateString).toLocaleDateString('pt-BR', {
+      day: '2-digit',
+      month: '2-digit',
+      year: '2-digit',
+    });
 
   return (
     <Modal
@@ -194,36 +271,91 @@ export default function PaymentScreenModal({ visible, onClose }: PaymentScreenMo
                   <Text style={styles.monthTitle}>{group.label}</Text>
                   <Text style={styles.monthTotal}>{formatCurrency(group.total)}</Text>
                 </View>
-                {group.payments.map(payment => (
-                  <View key={payment.id} style={styles.paymentCard}>
-                    <View style={styles.paymentLeft}>
-                      <View style={styles.paymentIcon}>
-                        <Ionicons name="checkmark-circle" size={20} color="#10B981" />
+                {group.payments.map(payment => {
+                  const { dueDate, delayDays } = getPaymentDetails(payment);
+                  const canUndo = latestPaymentIds.has(payment.id);
+                  const paidAt = parseToLocalDate(payment.dataPagamento);
+
+                  return (
+                    <View key={payment.id} style={styles.paymentCard}>
+                      <View style={styles.paymentTop}>
+                        <View style={styles.paymentLeft}>
+                          <View style={styles.paymentIcon}>
+                            <Ionicons name="checkmark-circle" size={20} color="#10B981" />
+                          </View>
+                          <View style={{ flex: 1 }}>
+                            <Text style={styles.clientName} numberOfLines={1}>
+                              {payment.clienteNome}
+                            </Text>
+                            <View style={styles.statusBadge}>
+                              <Text style={styles.statusBadgeText}>{t('statusPaidCharge')}</Text>
+                            </View>
+                          </View>
+                        </View>
+                        <Text style={styles.paymentValue}>{formatCurrency(payment.valor)}</Text>
                       </View>
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.clientName} numberOfLines={1}>{payment.clienteNome}</Text>
-                        <Text style={styles.paymentMeta}>
-                          {new Date(payment.dataPagamento).toLocaleDateString('pt-BR', {
-                            day: '2-digit',
-                            month: '2-digit',
-                            year: '2-digit',
-                          })}
-                          {' • '}
-                          {new Date(payment.dataPagamento).toLocaleTimeString('pt-BR', {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}
-                        </Text>
+
+                      <View style={styles.detailsGrid}>
+                        <View style={styles.detailItem}>
+                          <Text style={styles.detailLabel}>{t('paymentDate')}</Text>
+                          <Text style={styles.detailValue}>
+                            {formatShortDate(payment.dataPagamento)}
+                            {' • '}
+                            {paidAt.toLocaleTimeString('pt-BR', {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </Text>
+                        </View>
+                        {dueDate && (
+                          <View style={styles.detailItem}>
+                            <Text style={styles.detailLabel}>{t('dueDateLabel')}</Text>
+                            <Text style={styles.detailValue}>{formatShortDate(dueDate)}</Text>
+                          </View>
+                        )}
+                        <View style={styles.detailItem}>
+                          <Text style={styles.detailLabel}>{t('delayLabel')}</Text>
+                          <Text
+                            style={[
+                              styles.detailValue,
+                              delayDays > 0 ? styles.delayValue : styles.onTimeValue,
+                            ]}
+                          >
+                            {delayDays > 0
+                              ? t('delayDays', { days: delayDays })
+                              : t('onTimePayment')}
+                          </Text>
+                        </View>
                       </View>
+
+                      {canUndo && (
+                        <TouchableOpacity
+                          style={styles.undoButton}
+                          onPress={() => handleUndo(payment)}
+                        >
+                          <Ionicons name="arrow-undo-outline" size={16} color="#F59E0B" />
+                          <Text style={styles.undoButtonText}>{t('undoPayment')}</Text>
+                        </TouchableOpacity>
+                      )}
                     </View>
-                    <Text style={styles.paymentValue}>{formatCurrency(payment.valor)}</Text>
-                  </View>
-                ))}
+                  );
+                })}
               </View>
             ))
           )}
         </ScrollView>
       </View>
+
+      <ConfirmDialog
+        visible={dialogVisible}
+        title={dialogConfig?.title || ''}
+        message={dialogConfig?.message || ''}
+        onConfirm={async () => {
+          await dialogConfig?.onConfirm();
+        }}
+        onCancel={() => setDialogVisible(false)}
+        destructive={dialogConfig?.destructive}
+      />
     </Modal>
   );
 }
@@ -310,6 +442,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#111827',
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.1)',
+    marginRight: 8,
   },
   filterButtonActive: {
     backgroundColor: '#2563EB',
@@ -389,11 +522,14 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     padding: 16,
     marginBottom: 10,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.05)',
+  },
+  paymentTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+    marginBottom: 12,
   },
   paymentLeft: {
     flexDirection: 'row',
@@ -412,14 +548,66 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '600',
   },
-  paymentMeta: {
-    color: '#6B7280',
-    fontSize: 12,
-    marginTop: 2,
+  statusBadge: {
+    alignSelf: 'flex-start',
+    marginTop: 4,
+    backgroundColor: 'rgba(16, 185, 129, 0.12)',
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
+  statusBadgeText: {
+    color: '#10B981',
+    fontSize: 11,
+    fontWeight: '700',
   },
   paymentValue: {
     color: '#10B981',
     fontSize: 16,
+    fontWeight: '700',
+  },
+  detailsGrid: {
+    gap: 8,
+    paddingTop: 4,
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(255, 255, 255, 0.05)',
+  },
+  detailItem: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  detailLabel: {
+    color: '#6B7280',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  detailValue: {
+    color: '#D1D5DB',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  delayValue: {
+    color: '#EF4444',
+  },
+  onTimeValue: {
+    color: '#10B981',
+  },
+  undoButton: {
+    marginTop: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 10,
+    borderRadius: 10,
+    backgroundColor: 'rgba(245, 158, 11, 0.1)',
+    borderWidth: 1,
+    borderColor: 'rgba(245, 158, 11, 0.25)',
+  },
+  undoButtonText: {
+    color: '#F59E0B',
+    fontSize: 13,
     fontWeight: '700',
   },
 });

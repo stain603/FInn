@@ -7,6 +7,29 @@ export const startOfDay = (date: Date = new Date()): Date => {
   return normalized;
 };
 
+/** Interpreta ISO completo ou YYYY-MM-DD no calendário local do device. */
+export const parseToLocalDate = (dateString: string): Date => {
+  const trimmed = dateString.trim();
+  const dateOnlyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (dateOnlyMatch) {
+    const year = Number(dateOnlyMatch[1]);
+    const month = Number(dateOnlyMatch[2]);
+    const day = Number(dateOnlyMatch[3]);
+    return startOfDay(new Date(year, month - 1, day));
+  }
+
+  return new Date(trimmed);
+};
+
+/** Chave de calendário local (YYYY-MM-DD) — evita bugs de timezone em "hoje". */
+export const toLocalDateKey = (dateInput: string | Date): string => {
+  const date = typeof dateInput === 'string' ? parseToLocalDate(dateInput) : dateInput;
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
 export type ContractValidationError =
   | 'totalLessThanLoan'
   | 'installmentTooHigh'
@@ -159,24 +182,21 @@ export const migrateLegacyClientData = (legacy: any): Client => {
 /** @deprecated Use migrateLegacyClientData */
 export const migrateClientData = migrateLegacyClientData;
 
-// Check if a date is today
+// Check if a date is today (calendário local)
 export const isToday = (dateString: string): boolean => {
-  const date = startOfDay(new Date(dateString));
-  const today = startOfDay();
-  return date.getTime() === today.getTime();
+  return toLocalDateKey(dateString) === toLocalDateKey(new Date());
 };
 
 // Check if a date is tomorrow
 export const isTomorrow = (dateString: string): boolean => {
   const tomorrow = startOfDay();
   tomorrow.setDate(tomorrow.getDate() + 1);
-  const date = startOfDay(new Date(dateString));
-  return date.getTime() === tomorrow.getTime();
+  return toLocalDateKey(dateString) === toLocalDateKey(tomorrow);
 };
 
 // Check if contract was recently created (display-only)
 export const isNewContract = (dataInicio: string, daysThreshold = 7): boolean => {
-  const start = startOfDay(new Date(dataInicio));
+  const start = startOfDay(parseToLocalDate(dataInicio));
   const today = startOfDay();
   const diffDays = Math.floor((today.getTime() - start.getTime()) / (1000 * 60 * 60 * 24));
   return diffDays >= 0 && diffDays <= daysThreshold;
@@ -184,25 +204,29 @@ export const isNewContract = (dataInicio: string, daysThreshold = 7): boolean =>
 
 // Check if a date is overdue
 export const isOverdue = (dateString: string): boolean => {
-  const date = startOfDay(new Date(dateString));
+  const date = startOfDay(parseToLocalDate(dateString));
   const today = startOfDay();
   return date.getTime() < today.getTime();
 };
 
 // Get days until due date (normalized to start of day)
 export const getDaysUntilDue = (dateString: string): number => {
-  const date = startOfDay(new Date(dateString));
+  const date = startOfDay(parseToLocalDate(dateString));
   const today = startOfDay();
   const diffTime = date.getTime() - today.getTime();
   return Math.round(diffTime / (1000 * 60 * 60 * 24));
 };
 
+/** Dias de atraso do pagamento em relação ao vencimento (0 se em dia/adiantado). */
+export const getPaymentDelayDays = (dueDate: string, paidDate: string): number => {
+  const due = startOfDay(parseToLocalDate(dueDate));
+  const paid = startOfDay(parseToLocalDate(paidDate));
+  const diff = Math.round((paid.getTime() - due.getTime()) / (1000 * 60 * 60 * 24));
+  return Math.max(0, diff);
+};
+
 export const toDateInputValue = (dateString: string): string => {
-  const date = startOfDay(new Date(dateString));
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+  return toLocalDateKey(dateString);
 };
 
 export const parseDateInputValue = (value: string): string => {
@@ -215,9 +239,19 @@ export const advanceProximoVencimento = (
   frequencia: Contract['frequencia']
 ): string => {
   const daysPerPeriod = getDaysFromFrequency(frequencia);
-  const next = startOfDay(new Date(currentDueDate));
+  const next = startOfDay(parseToLocalDate(currentDueDate));
   next.setDate(next.getDate() + daysPerPeriod);
   return next.toISOString();
+};
+
+export const rewindProximoVencimento = (
+  currentDueDate: string,
+  frequencia: Contract['frequencia']
+): string => {
+  const daysPerPeriod = getDaysFromFrequency(frequencia);
+  const previous = startOfDay(parseToLocalDate(currentDueDate));
+  previous.setDate(previous.getDate() - daysPerPeriod);
+  return previous.toISOString();
 };
 
 // Human-readable days until due (display-only)
@@ -231,7 +265,7 @@ export const formatDaysUntilDueLabel = (dateString: string): string => {
 
 // Check if current month
 export const isCurrentMonth = (dateString: string): boolean => {
-  const date = new Date(dateString);
+  const date = parseToLocalDate(dateString);
   const today = new Date();
   return date.getMonth() === today.getMonth() && date.getFullYear() === today.getFullYear();
 };
@@ -272,10 +306,10 @@ export const buildPendingChargeForContract = (
     return null;
   }
 
-  const dueDate = startOfDay(new Date(contract.proximoVencimento));
+  const dueDate = startOfDay(parseToLocalDate(contract.proximoVencimento));
 
   return {
-    id: `${contract.id}-${dueDate.toISOString().split('T')[0]}`,
+    id: `${contract.id}-${toLocalDateKey(dueDate)}`,
     clienteId: contract.id,
     clienteNome: contact.customerName,
     valor: contract.valorParcela,
@@ -295,6 +329,40 @@ export const canRegisterPayment = (contract: Contract): boolean => {
   const saldoDevedor = contract.saldoDevedor ?? 0;
   const parcelasRestantes = contract.parcelasRestantes ?? 0;
   return saldoDevedor > 0 && parcelasRestantes > 0;
+};
+
+/**
+ * Quantidade de parcelas vencidas/em atraso (inclui a que vence hoje).
+ * Como o sistema mantém 1 charge pendente por vez, isso é calculado pela
+ * distância entre proximoVencimento e hoje + frequência.
+ */
+export const countDueInstallments = (contract: Contract): number => {
+  if (!canRegisterPayment(contract) || !contract.proximoVencimento) {
+    return 0;
+  }
+
+  const remaining = contract.parcelasRestantes ?? 0;
+  if (remaining <= 0) {
+    return 0;
+  }
+
+  const daysUntil = getDaysUntilDue(contract.proximoVencimento);
+  if (daysUntil > 0) {
+    return 0;
+  }
+
+  const daysPerPeriod = getDaysFromFrequency(contract.frequencia);
+  const overdueDays = Math.abs(daysUntil);
+  const dueCount = Math.floor(overdueDays / daysPerPeriod) + 1;
+  return Math.min(dueCount, remaining);
+};
+
+/** Total de parcelas que ainda podem ser registradas no contrato. */
+export const countPayableInstallments = (contract: Contract): number => {
+  if (!canRegisterPayment(contract)) {
+    return 0;
+  }
+  return contract.parcelasRestantes ?? 0;
 };
 
 // Progresso do contrato (fonte única para UI)
@@ -350,7 +418,7 @@ export const calculateContractDetails = (
   if (settled) {
     proximoVencimento = dataTermino;
   } else if (options?.preserveProximoVencimento && contract.proximoVencimento) {
-    proximoVencimento = startOfDay(new Date(contract.proximoVencimento)).toISOString();
+    proximoVencimento = startOfDay(parseToLocalDate(contract.proximoVencimento)).toISOString();
   } else {
     proximoVencimento = calculateInitialProximoVencimento(
       dataInicio,
@@ -402,7 +470,7 @@ export const updateContractFinancialStatus = (
   const proximoVencimento = settled
     ? contract.dataTermino
     : contract.proximoVencimento
-      ? startOfDay(new Date(contract.proximoVencimento)).toISOString()
+      ? startOfDay(parseToLocalDate(contract.proximoVencimento)).toISOString()
       : calculateInitialProximoVencimento(
           contract.dataInicio,
           contract.frequencia,
@@ -415,13 +483,21 @@ export const updateContractFinancialStatus = (
     (a, b) => new Date(a.dataPagamento).getTime() - new Date(b.dataPagamento).getTime()
   );
 
-  const historicoPagamentos = sortedPayments.map((payment, index) => ({
-    id: payment.id,
-    valor: payment.valor,
-    data: payment.dataPagamento.split('T')[0],
-    hora: payment.dataPagamento.split('T')[1]?.split('.')[0] ?? '00:00:00',
-    parcelaNumero: (contract.parcelasJaPagas ?? 0) + index + 1,
-  }));
+  const historicoPagamentos = sortedPayments.map((payment, index) => {
+    const paidAt = parseToLocalDate(payment.dataPagamento);
+    return {
+      id: payment.id,
+      valor: payment.valor,
+      data: toLocalDateKey(paidAt),
+      hora: paidAt.toLocaleTimeString('pt-BR', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false,
+      }),
+      parcelaNumero: (contract.parcelasJaPagas ?? 0) + index + 1,
+    };
+  });
 
   return {
     ...contract,
@@ -474,6 +550,64 @@ export const applyPaymentToContract = (
 
 /** @deprecated Use applyPaymentToContract */
 export const applyPaymentToClient = applyPaymentToContract;
+
+/**
+ * Recalcula o contrato após remover um pagamento.
+ * Usa a data de vencimento da cobrança revertida (quando informada)
+ * ou rebobina o próximo vencimento em um período.
+ */
+export const revertPaymentFromContract = (
+  contract: Contract,
+  remainingPayments: Payment[],
+  options?: { revertedChargeDueDate?: string }
+): Contract => {
+  const updated = updateContractFinancialStatus(contract, remainingPayments);
+
+  if (isContractSettled(updated.saldoDevedor, updated.parcelasRestantes)) {
+    return {
+      ...updated,
+      proximoVencimento: updated.dataTermino,
+      status: 'quitado',
+    };
+  }
+
+  let proximoVencimento: string;
+
+  if (options?.revertedChargeDueDate) {
+    proximoVencimento = startOfDay(parseToLocalDate(options.revertedChargeDueDate)).toISOString();
+  } else if (contract.status === 'quitado') {
+    proximoVencimento = calculateInitialProximoVencimento(
+      contract.dataInicio,
+      contract.frequencia,
+      updated.parcelasPagas,
+      false,
+      contract.dataTermino
+    );
+  } else if (contract.proximoVencimento) {
+    proximoVencimento = rewindProximoVencimento(
+      contract.proximoVencimento,
+      contract.frequencia
+    );
+  } else {
+    proximoVencimento = calculateInitialProximoVencimento(
+      contract.dataInicio,
+      contract.frequencia,
+      updated.parcelasPagas,
+      false,
+      contract.dataTermino
+    );
+  }
+
+  return {
+    ...updated,
+    proximoVencimento,
+    status: getContractStatus(contract, {
+      saldoDevedor: updated.saldoDevedor,
+      parcelasRestantes: updated.parcelasRestantes,
+      proximoVencimento,
+    }),
+  };
+};
 
 export const generateChargesForContracts = (
   contracts: Contract[],
@@ -561,12 +695,12 @@ export const recebidoHoje = (payments: Payment[]): number => {
 // Soma de todos os pagamentos nos últimos 7 dias
 export const recebidoSemana = (payments: Payment[]): number => {
   const today = new Date();
-  const sevenDaysAgo = new Date(today);
-  sevenDaysAgo.setDate(today.getDate() - 7);
-  
+  const sevenDaysAgo = startOfDay();
+  sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
+
   return payments
     .filter(p => {
-      const paymentDate = new Date(p.dataPagamento);
+      const paymentDate = parseToLocalDate(p.dataPagamento);
       return paymentDate >= sevenDaysAgo && paymentDate <= today;
     })
     .reduce((sum, p) => sum + p.valor, 0);
@@ -575,12 +709,12 @@ export const recebidoSemana = (payments: Payment[]): number => {
 // Calculate Recebido nos últimos 30 dias (display-only)
 export const recebidoUltimos30Dias = (payments: Payment[]): number => {
   const today = new Date();
-  const thirtyDaysAgo = new Date(today);
-  thirtyDaysAgo.setDate(today.getDate() - 30);
+  const thirtyDaysAgo = startOfDay();
+  thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
 
   return payments
     .filter(p => {
-      const paymentDate = new Date(p.dataPagamento);
+      const paymentDate = parseToLocalDate(p.dataPagamento);
       return paymentDate >= thirtyDaysAgo && paymentDate <= today;
     })
     .reduce((sum, p) => sum + p.valor, 0);
@@ -622,7 +756,7 @@ export const filterPendingChargesByPeriod = (
   const pending = getActivePendingCharges(charges, contracts);
 
   const filtered = pending.filter(charge => {
-    const dueDate = startOfDay(new Date(charge.dataVencimento));
+    const dueDate = startOfDay(parseToLocalDate(charge.dataVencimento));
 
     switch (filter) {
       case 'today':
@@ -653,7 +787,7 @@ export const groupPaymentsByMonth = (
   const groups = new Map<string, Payment[]>();
 
   sorted.forEach(payment => {
-    const date = new Date(payment.dataPagamento);
+    const date = parseToLocalDate(payment.dataPagamento);
     const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
     const existing = groups.get(key) ?? [];
     existing.push(payment);
@@ -790,8 +924,8 @@ export const getDashboardData = (
     const contract = contracts.find(c => c.id === charge.clienteId);
     if (!contract || !isContractActive(contract)) return null;
 
-    const dueDate = new Date(charge.dataVencimento);
-    const diasAtraso = Math.floor((today.getTime() - dueDate.getTime()) / (1000 * 60 * 60 * 24));
+    const dueDate = startOfDay(parseToLocalDate(charge.dataVencimento));
+    const diasAtraso = Math.round((today.getTime() - dueDate.getTime()) / (1000 * 60 * 60 * 24));
 
     return {
       ...charge,
@@ -826,10 +960,10 @@ export const getDashboardData = (
     c => {
       const contract = contracts.find(cl => cl.id === c.clienteId);
       if (!contract || !isContractActive(contract)) return false;
-      const dueDate = startOfDay(new Date(c.dataVencimento));
+      const dueDate = startOfDay(parseToLocalDate(c.dataVencimento));
       return c.status === 'pendente' && dueDate.getTime() > today.getTime() && dueDate.getTime() <= nextWeek.getTime();
     }
-  ).sort((a, b) => new Date(a.dataVencimento).getTime() - new Date(b.dataVencimento).getTime());
+  ).sort((a, b) => parseToLocalDate(a.dataVencimento).getTime() - parseToLocalDate(b.dataVencimento).getTime());
 
   const deduplicatedSemana = listaSemana.filter((charge, index, self) =>
     index === self.findIndex(c => c.clienteId === charge.clienteId)

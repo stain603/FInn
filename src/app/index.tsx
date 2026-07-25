@@ -3,6 +3,7 @@ import { View, StyleSheet, Text, TextInput, TouchableOpacity } from "react-nativ
 import { useRouter } from "expo-router";
 import StaggeredText from "../components/organisms/animated-text";
 import ConfirmDialog from "@/components/base/confirm-dialog";
+import LoadingView from "@/components/base/loading-view";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { mapAuthError } from "@/utils/authErrors";
@@ -113,11 +114,7 @@ export default function Login() {
   };
 
   if (isLoading) {
-    return (
-      <View style={styles.container}>
-        <Text style={styles.loadingText}>{t("loading")}</Text>
-      </View>
-    );
+    return <LoadingView message={t("loading")} />;
   }
 
   return (
@@ -237,9 +234,8 @@ export default function Login() {
         visible={dialogVisible}
         title={dialogConfig?.title || ""}
         message={dialogConfig?.message || ""}
-        onConfirm={() => {
-          dialogConfig?.onConfirm();
-          setDialogVisible(false);
+        onConfirm={async () => {
+          await dialogConfig?.onConfirm();
         }}
         onCancel={() => setDialogVisible(false)}
         destructive={dialogConfig?.destructive}

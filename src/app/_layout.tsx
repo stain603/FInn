@@ -2,9 +2,10 @@ import React, { useEffect } from "react";
 import { Tabs, useRouter, usePathname } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
+import "react-native-reanimated";
 import * as SplashScreen from "expo-splash-screen";
 import { StackAwareTabBar } from "@/components/base/stack-aware-tabs";
-import { LanguageProvider } from "@/contexts/LanguageContext";
+import { LanguageProvider, useLanguage } from "@/contexts/LanguageContext";
 import { AuthProvider, useAuth } from "@/contexts/AuthContext";
 import { AppProvider, useApp } from "@/contexts/AppContext";
 
@@ -47,6 +48,8 @@ function AuthGate({ children }: { children: React.ReactNode }) {
 }
 
 function TabLayoutContent() {
+  const { t } = useLanguage();
+
   const CustomTabBar = (props: any) => {
     if (props.state.index === 0 && props.state.routes[0].name === "index") {
       return null;
@@ -73,7 +76,7 @@ function TabLayoutContent() {
             <Tabs.Screen
               name="(first)"
               options={{
-                title: "Home",
+                title: t('tabHome'),
                 tabBarIcon: ({ focused }) => (
                   <Ionicons
                     name={focused ? "home" : "home-outline"}
@@ -86,7 +89,7 @@ function TabLayoutContent() {
             <Tabs.Screen
               name="(second)"
               options={{
-                title: "Clientes",
+                title: t('tabClients'),
                 tabBarIcon: ({ focused }) => (
                   <Ionicons
                     name={focused ? "people" : "people-outline"}
@@ -99,7 +102,7 @@ function TabLayoutContent() {
             <Tabs.Screen
               name="(third)"
               options={{
-                title: "Perfil",
+                title: t('profile'),
                 tabBarIcon: ({ focused }) => (
                   <Ionicons
                     name={focused ? "person" : "person-outline"}

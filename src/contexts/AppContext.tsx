@@ -31,8 +31,11 @@ import {
   generateChargesForContracts,
   isContractActive,
   applyPaymentToContract,
+  revertPaymentFromContract,
   buildPendingChargeForContract,
   canRegisterPayment,
+  countPayableInstallments,
+  toLocalDateKey,
 } from '../services/financialMetrics';
 import { mapSupabaseError } from '../utils/supabaseErrors';
 
@@ -61,13 +64,15 @@ interface AppContextType {
   renewContract: (settledContractId: string, input: RenewContractInput) => Promise<void>;
   markChargeAsPaid: (chargeId: string) => Promise<void>;
   registerClientPayment: (clientId: string) => Promise<void>;
+  registerClientPayments: (clientId: string, count: number) => Promise<number>;
+  undoPayment: (paymentId: string) => Promise<void>;
   refreshSystemData: () => Promise<RefreshResult>;
   refreshData: () => Promise<void>;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
-const chargeDueDateKey = (dateString: string) => dateString.split('T')[0];
+const chargeDueDateKey = (dateString: string) => toLocalDateKey(dateString);
 
 export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const { isAuthenticated } = useAuth();
@@ -79,11 +84,26 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const chargeGenerationPausedRef = useRef(false);
+  const paymentsRef = useRef<Payment[]>([]);
+  const chargesRef = useRef<Charge[]>([]);
+  const contractsRef = useRef<Contract[]>([]);
 
   const syncedContracts = useMemo(
     () => contracts.map(contract => updateContractFinancialStatus(contract, payments)),
     [contracts, payments]
   );
+
+  useEffect(() => {
+    paymentsRef.current = payments;
+  }, [payments]);
+
+  useEffect(() => {
+    chargesRef.current = charges;
+  }, [charges]);
+
+  useEffect(() => {
+    contractsRef.current = syncedContracts;
+  }, [syncedContracts]);
 
   const clients = useMemo(
     () => mergeClients(customers, syncedContracts),
@@ -485,16 +505,19 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const markChargeAsPaid = async (chargeId: string) => {
-    const charge = charges.find(item => item.id === chargeId);
+    const charge =
+      chargesRef.current.find(item => item.id === chargeId) ??
+      charges.find(item => item.id === chargeId);
     if (!charge) {
       throw new Error('Cobrança não encontrada.');
     }
 
     try {
+      const paidAt = new Date().toISOString();
       const updatedCharge: Charge = {
         ...charge,
         status: 'pago',
-        dataPagamento: new Date().toISOString(),
+        dataPagamento: paidAt,
       };
 
       const saved = await storageService.saveCharge(updatedCharge);
@@ -510,14 +533,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             chargeDueDateKey(item.dataVencimento) === chargeDueDateKey(charge.dataVencimento)
         ) ?? { ...updatedCharge, id: chargeId };
 
-      setCharges(prev =>
-        prev.map(item =>
-          item.clienteId === charge.clienteId &&
-          chargeDueDateKey(item.dataVencimento) === chargeDueDateKey(charge.dataVencimento)
-            ? { ...updatedCharge, id: persistedCharge.id }
-            : item
-        )
+      const nextCharges = chargesRef.current.map(item =>
+        item.clienteId === charge.clienteId &&
+        chargeDueDateKey(item.dataVencimento) === chargeDueDateKey(charge.dataVencimento)
+          ? { ...updatedCharge, id: persistedCharge.id }
+          : item
       );
+      chargesRef.current = nextCharges;
+      setCharges(nextCharges);
 
       const payment: Payment = {
         id: generateId(),
@@ -525,7 +548,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         clienteId: charge.clienteId,
         clienteNome: charge.clienteNome,
         valor: charge.valor,
-        dataPagamento: new Date().toISOString(),
+        dataPagamento: paidAt,
       };
 
       const paymentSaved = await storageService.savePayment(payment);
@@ -533,17 +556,26 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         throw new Error('Não foi possível registrar o pagamento.');
       }
 
-      const nextPayments = [...payments, payment];
+      const nextPayments = [...paymentsRef.current, payment];
+      paymentsRef.current = nextPayments;
       setPayments(nextPayments);
 
-      const contract = syncedContracts.find(item => item.id === charge.clienteId);
+      const contract =
+        contractsRef.current.find(item => item.id === charge.clienteId) ??
+        syncedContracts.find(item => item.id === charge.clienteId);
       if (contract) {
         const updatedContract = applyPaymentToContract(contract, nextPayments);
         await storageService.saveContract(updatedContract);
         setContracts(prev => prev.map(item => (item.id === contract.id ? updatedContract : item)));
+        contractsRef.current = contractsRef.current.map(item =>
+          item.id === contract.id ? updatedContract : item
+        );
 
         if (isContractActive(updatedContract)) {
           await syncPendingChargeForContract(updatedContract);
+          const refreshedCharges = await storageService.getCharges();
+          chargesRef.current = refreshedCharges;
+          setCharges(refreshedCharges);
         }
       }
     } catch (error) {
@@ -551,59 +583,191 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   };
 
+  const ensurePendingChargeForContract = async (contractId: string): Promise<Charge> => {
+    const contract = contractsRef.current.find(item => item.id === contractId);
+    if (!contract) {
+      throw new Error('Contrato não encontrado.');
+    }
+
+    if (!canRegisterPayment(contract)) {
+      throw new Error('Contrato já quitado.');
+    }
+
+    const contact = getContactForContract(customers, contract);
+
+    const pendingCharge = chargesRef.current
+      .filter(charge => charge.status === 'pendente' && charge.clienteId === contractId)
+      .sort(
+        (a, b) =>
+          new Date(a.dataVencimento).getTime() - new Date(b.dataVencimento).getTime()
+      )[0];
+
+    if (pendingCharge) {
+      return pendingCharge;
+    }
+
+    const newPendingCharge = buildPendingChargeForContract(contract, contact);
+    if (!newPendingCharge) {
+      throw new Error('Não foi possível gerar cobrança para este contrato.');
+    }
+
+    const chargeSaved = await storageService.saveCharge(newPendingCharge);
+    if (!chargeSaved) {
+      throw new Error('Não foi possível criar a cobrança. Contrato não encontrado.');
+    }
+
+    const refreshedCharges = await storageService.getCharges();
+    chargesRef.current = refreshedCharges;
+    setCharges(refreshedCharges);
+
+    const createdCharge = refreshedCharges.find(
+      item =>
+        item.clienteId === contractId &&
+        item.status === 'pendente' &&
+        chargeDueDateKey(item.dataVencimento) ===
+          chargeDueDateKey(newPendingCharge.dataVencimento)
+    );
+
+    if (!createdCharge) {
+      throw new Error('Cobrança criada mas não encontrada.');
+    }
+
+    return createdCharge;
+  };
+
   const registerClientPayment = async (contractId: string) => {
     try {
-      const contract = syncedContracts.find(item => item.id === contractId);
+      await registerClientPayments(contractId, 1);
+    } catch (error) {
+      throw new Error(mapSupabaseError(error));
+    }
+  };
+
+  const registerClientPayments = async (contractId: string, count: number): Promise<number> => {
+    try {
+      const contract = contractsRef.current.find(item => item.id === contractId);
       if (!contract) {
         throw new Error('Contrato não encontrado.');
       }
 
-      if (!canRegisterPayment(contract)) {
+      const maxPayable = countPayableInstallments(contract);
+      const targetCount = Math.max(0, Math.min(Math.floor(count), maxPayable));
+      if (targetCount <= 0) {
         throw new Error('Contrato já quitado.');
       }
 
-      const contact = getContactForContract(customers, contract);
+      let registered = 0;
+      for (let i = 0; i < targetCount; i++) {
+        const latestContract = contractsRef.current.find(item => item.id === contractId);
+        if (!latestContract || !canRegisterPayment(latestContract)) {
+          break;
+        }
 
-      const pendingCharge = charges
-        .filter(
-          charge => charge.status === 'pendente' && charge.clienteId === contractId
-        )
+        const pendingCharge = await ensurePendingChargeForContract(contractId);
+        await markChargeAsPaid(pendingCharge.id);
+        registered += 1;
+      }
+
+      if (registered === 0) {
+        throw new Error('Não foi possível registrar o pagamento.');
+      }
+
+      return registered;
+    } catch (error) {
+      throw new Error(mapSupabaseError(error));
+    }
+  };
+
+  const undoPayment = async (paymentId: string) => {
+    try {
+      const payment = paymentsRef.current.find(item => item.id === paymentId);
+      if (!payment) {
+        throw new Error('Pagamento não encontrado.');
+      }
+
+      const contractPayments = paymentsRef.current
+        .filter(item => item.clienteId === payment.clienteId)
         .sort(
           (a, b) =>
-            new Date(a.dataVencimento).getTime() - new Date(b.dataVencimento).getTime()
-        )[0];
+            new Date(b.dataPagamento).getTime() - new Date(a.dataPagamento).getTime()
+        );
 
-      if (pendingCharge) {
-        await markChargeAsPaid(pendingCharge.id);
-        return;
+      if (contractPayments[0]?.id !== payment.id) {
+        throw new Error(
+          'Só é possível desfazer o pagamento mais recente deste cliente.'
+        );
       }
 
-      const newPendingCharge = buildPendingChargeForContract(contract, contact);
-      if (!newPendingCharge) {
-        throw new Error('Não foi possível gerar cobrança para este contrato.');
+      const charge =
+        chargesRef.current.find(item => item.id === payment.chargeId) ??
+        chargesRef.current.find(
+          item =>
+            item.clienteId === payment.clienteId &&
+            item.status === 'pago' &&
+            item.dataPagamento === payment.dataPagamento
+        );
+
+      await storageService.deletePayment(payment.id);
+
+      const nextPayments = paymentsRef.current.filter(item => item.id !== payment.id);
+      paymentsRef.current = nextPayments;
+      setPayments(nextPayments);
+
+      if (charge) {
+        const revertedCharge: Charge = {
+          ...charge,
+          status: 'pendente',
+          dataPagamento: undefined,
+        };
+        await storageService.saveCharge(revertedCharge);
       }
 
-      const chargeSaved = await storageService.saveCharge(newPendingCharge);
-      if (!chargeSaved) {
-        throw new Error('Não foi possível criar a cobrança. Contrato não encontrado.');
+      const contract = contractsRef.current.find(item => item.id === payment.clienteId);
+      if (contract) {
+        const updatedContract = revertPaymentFromContract(contract, nextPayments, {
+          revertedChargeDueDate: charge?.dataVencimento,
+        });
+        await storageService.saveContract(updatedContract);
+        setContracts(prev =>
+          prev.map(item => (item.id === contract.id ? updatedContract : item))
+        );
+        contractsRef.current = contractsRef.current.map(item =>
+          item.id === contract.id ? updatedContract : item
+        );
+
+        // Remove cobranças pendentes futuras antes de recriar a correta
+        const existingCharges = await storageService.getCharges();
+        const pendingOthers = existingCharges.filter(
+          item =>
+            item.clienteId === contract.id &&
+            item.status === 'pendente' &&
+            (!charge || item.id !== charge.id)
+        );
+        for (const pending of pendingOthers) {
+          await storageService.deleteCharge(pending.id);
+        }
+
+        if (charge) {
+          const revertedCharge: Charge = {
+            ...charge,
+            status: 'pendente',
+            dataPagamento: undefined,
+          };
+          await storageService.saveCharge(revertedCharge);
+        }
+
+        if (isContractActive(updatedContract)) {
+          await syncPendingChargeForContract(updatedContract);
+        }
+
+        const refreshedCharges = await storageService.getCharges();
+        chargesRef.current = refreshedCharges;
+        setCharges(refreshedCharges);
+      } else if (charge) {
+        const refreshedCharges = await storageService.getCharges();
+        chargesRef.current = refreshedCharges;
+        setCharges(refreshedCharges);
       }
-
-      const refreshedCharges = await storageService.getCharges();
-      setCharges(refreshedCharges);
-
-      const createdCharge = refreshedCharges.find(
-        item =>
-          item.clienteId === contractId &&
-          item.status === 'pendente' &&
-          chargeDueDateKey(item.dataVencimento) ===
-            chargeDueDateKey(newPendingCharge.dataVencimento)
-      );
-
-      if (!createdCharge) {
-        throw new Error('Cobrança criada mas não encontrada.');
-      }
-
-      await markChargeAsPaid(createdCharge.id);
     } catch (error) {
       throw new Error(mapSupabaseError(error));
     }
@@ -629,6 +793,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     renewContract,
     markChargeAsPaid,
     registerClientPayment,
+    registerClientPayments,
+    undoPayment,
     refreshSystemData,
     refreshData,
   };

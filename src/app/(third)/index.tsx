@@ -17,6 +17,7 @@ import * as storageService from "@/services/storageService";
 import { generateId } from "@/services/storageService";
 import { formatCurrency, migrateClientData } from "@/services/financialMetrics";
 import ConfirmDialog from "@/components/base/confirm-dialog";
+import LoadingView from "@/components/base/loading-view";
 import { Client, Charge, Payment } from "@/types";
 
 export default function PerfilVirtual() {
@@ -42,11 +43,7 @@ export default function PerfilVirtual() {
   const [newName, setNewName] = useState(userName);
 
   if (isLoading) {
-    return (
-      <View style={styles.loadingContainer}>
-        <Text style={styles.loadingText}>{t('loading')}</Text>
-      </View>
-    );
+    return <LoadingView message={t('loading')} backgroundColor="#040814" />;
   }
 
   const handleBackup = async () => {
@@ -417,9 +414,8 @@ export default function PerfilVirtual() {
       visible={dialogVisible}
       title={dialogConfig?.title || ''}
       message={dialogConfig?.message || ''}
-      onConfirm={() => {
-        dialogConfig?.onConfirm();
-        setDialogVisible(false);
+      onConfirm={async () => {
+        await dialogConfig?.onConfirm();
       }}
       onCancel={() => setDialogVisible(false)}
       destructive={dialogConfig?.destructive}

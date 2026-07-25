@@ -146,7 +146,11 @@ function CardCliente({
       return;
     }
 
-    const mensagem = `Olá ${nome}! Passando para lembrar sobre o seu pagamento da parcela de ${valorParcela} (${frequencia}) referente ao serviço contratado.`;
+    const mensagem = t('whatsappPaymentReminder', {
+      name: nome,
+      value: valorParcela,
+      frequency: frequencia,
+    });
     const url = `https://wa.me/${phone}?text=${encodeURIComponent(mensagem)}`;
 
     Linking.openURL(url).catch(() => {
@@ -429,9 +433,8 @@ function CardCliente({
         visible={dialogVisible}
         title={dialogConfig?.title || ''}
         message={dialogConfig?.message || ''}
-        onConfirm={() => {
-          dialogConfig?.onConfirm();
-          setDialogVisible(false);
+        onConfirm={async () => {
+          await dialogConfig?.onConfirm();
         }}
         onCancel={() => setDialogVisible(false)}
         destructive={dialogConfig?.destructive}

@@ -1,11 +1,11 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   Modal,
   TouchableOpacity,
-  ViewStyle,
+  ActivityIndicator,
 } from 'react-native';
 import { useLanguage } from '@/contexts/LanguageContext';
 
@@ -15,7 +15,7 @@ interface ConfirmDialogProps {
   message: string;
   confirmText?: string;
   cancelText?: string;
-  onConfirm: () => void;
+  onConfirm: () => void | Promise<void>;
   onCancel: () => void;
   destructive?: boolean;
 }
@@ -31,43 +31,75 @@ export default function ConfirmDialog({
   destructive = false,
 }: ConfirmDialogProps) {
   const { t } = useLanguage();
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!visible) {
+      setIsSubmitting(false);
+    }
+  }, [visible]);
+
+  const handleConfirm = async () => {
+    if (isSubmitting) return;
+
+    setIsSubmitting(true);
+    try {
+      await onConfirm();
+    } catch {
+      // Erros são tratados pelo chamador (mensagem/dialog).
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
 
   return (
     <Modal
       visible={visible}
       transparent
       animationType="fade"
-      onRequestClose={onCancel}
+      onRequestClose={isSubmitting ? undefined : onCancel}
     >
       <View style={styles.overlay}>
         <View style={styles.container}>
           <Text style={styles.title}>{title}</Text>
           <Text style={styles.message}>{message}</Text>
-          
+
           <View style={styles.buttonContainer}>
             <TouchableOpacity
-              style={[styles.button, styles.cancelButton]}
+              style={[styles.button, styles.cancelButton, isSubmitting && styles.buttonDisabled]}
               onPress={onCancel}
+              disabled={isSubmitting}
             >
               <Text style={styles.cancelButtonText}>
                 {cancelText || t('cancel')}
               </Text>
             </TouchableOpacity>
-            
+
             <TouchableOpacity
               style={[
                 styles.button,
                 styles.confirmButton,
                 destructive && styles.destructiveButton,
+                isSubmitting && styles.buttonDisabled,
               ]}
-              onPress={onConfirm}
+              onPress={handleConfirm}
+              disabled={isSubmitting}
             >
-              <Text style={[
-                styles.confirmButtonText,
-                destructive && styles.destructiveButtonText,
-              ]}>
-                {confirmText || t('confirm')}
-              </Text>
+              {isSubmitting ? (
+                <ActivityIndicator
+                  size="small"
+                  color={destructive ? '#EF4444' : '#FFFFFF'}
+                />
+              ) : (
+                <Text
+                  style={[
+                    styles.confirmButtonText,
+                    destructive && styles.destructiveButtonText,
+                  ]}
+                >
+                  {confirmText || t('confirm')}
+                </Text>
+              )}
             </TouchableOpacity>
           </View>
         </View>
@@ -122,6 +154,10 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
+    minHeight: 48,
+  },
+  buttonDisabled: {
+    opacity: 0.7,
   },
   cancelButton: {
     backgroundColor: 'rgba(255, 255, 255, 0.05)',
