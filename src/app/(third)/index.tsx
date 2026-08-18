@@ -10,6 +10,7 @@ import {
   Modal,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
+import { useNavigation } from "expo-router";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { useApp } from "@/contexts/AppContext";
 import { useAuth } from "@/contexts/AuthContext";
@@ -21,6 +22,7 @@ import LoadingView from "@/components/base/loading-view";
 import { Client, Charge, Payment } from "@/types";
 
 export default function PerfilVirtual() {
+  const navigation = useNavigation();
   const { language, setLanguage, t } = useLanguage();
   const { clients, charges, loans, payments, isLoading, metrics, refreshData } = useApp();
   const { userName, userEmail, updatePassword, updateName, logout } = useAuth();
@@ -290,7 +292,7 @@ export default function PerfilVirtual() {
       message: t('logoutConfirm'),
       onConfirm: async () => {
         await logout();
-        // The AuthContext will handle the redirect
+        navigation.navigate("index" as never);
       },
       destructive: true,
     });

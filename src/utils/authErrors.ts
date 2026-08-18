@@ -19,6 +19,21 @@ function getErrorDetails(error: unknown): AuthErrorLike {
   };
 }
 
+export function isInvalidSessionError(error: unknown): boolean {
+  const { message: rawMessage = '', code, status } = getErrorDetails(error);
+  const message = rawMessage;
+
+  return (
+    status === 401 ||
+    status === 403 ||
+    code === 'user_not_found' ||
+    message.includes('user not found') ||
+    message.includes('user from sub claim') ||
+    message.includes('session from session_id claim') ||
+    message.includes('does not exist')
+  );
+}
+
 export function mapAuthError(error: unknown): string {
   const { message: rawMessage = '', code, status } = getErrorDetails(error);
   const message = rawMessage;

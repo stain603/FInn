@@ -5,13 +5,13 @@ import React, {
   useEffect,
   ReactNode,
 } from 'react';
-import { useRouter } from 'expo-router';
 import { Session } from '@supabase/supabase-js';
 import { User } from '../types';
 import { supabase } from '../services/supabase';
 import {
   AUTH_ERROR_CODES,
   AuthFlowError,
+  isInvalidSessionError,
   mapAuthError,
 } from '../utils/authErrors';
 
@@ -57,8 +57,27 @@ async function mapSessionToUser(session: Session): Promise<User> {
   };
 }
 
+async function discardLocalSession() {
+  await supabase.auth.signOut({ scope: 'local' });
+}
+
 async function applySession(session: Session | null) {
   if (!session) {
+    return { user: null, isAuthenticated: false };
+  }
+
+  const {
+    data: { user: authUser },
+    error,
+  } = await supabase.auth.getUser();
+
+  if (error && isInvalidSessionError(error)) {
+    await discardLocalSession();
+    return { user: null, isAuthenticated: false };
+  }
+
+  if (!authUser && !error) {
+    await discardLocalSession();
     return { user: null, isAuthenticated: false };
   }
 
@@ -69,7 +88,6 @@ async function applySession(session: Session | null) {
 export const AuthProvider: React.FC<{ children: ReactNode }> = ({
   children,
 }) => {
-  const router = useRouter();
   const [user, setUser] = useState<User | null>(null);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
@@ -103,6 +121,9 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
       } catch (error) {
         console.error('Error loading session:', error);
         if (mounted) {
+          if (isInvalidSessionError(error)) {
+            await discardLocalSession();
+          }
           setUser(null);
           setIsAuthenticated(false);
         }
@@ -128,6 +149,9 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
         setIsAuthenticated(nextState.isAuthenticated);
       } catch (error) {
         console.error('Error mapping session user:', error);
+        if (isInvalidSessionError(error)) {
+          await discardLocalSession();
+        }
         setUser(null);
         setIsAuthenticated(false);
       } finally {
@@ -201,15 +225,23 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
     try {
       const { error } = await supabase.auth.signOut();
       if (error) {
-        throw error;
+        const { error: localError } = await supabase.auth.signOut({ scope: 'local' });
+        if (localError) {
+          throw localError;
+        }
       }
 
       setUser(null);
       setIsAuthenticated(false);
-      router.replace('/');
     } catch (error) {
       console.error('Logout error:', error);
-      throw new Error(mapAuthError(error));
+      try {
+        await discardLocalSession();
+      } catch {
+        // A sessão local já pode ter sido removida.
+      }
+      setUser(null);
+      setIsAuthenticated(false);
     }
   };
 
