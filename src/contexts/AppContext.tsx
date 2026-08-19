@@ -89,8 +89,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const contractsRef = useRef<Contract[]>([]);
 
   const syncedContracts = useMemo(
-    () => contracts.map(contract => updateContractFinancialStatus(contract, payments, charges)),
-    [contracts, payments, charges]
+    () => contracts.map(contract => updateContractFinancialStatus(contract, payments)),
+    [contracts, payments]
   );
 
   useEffect(() => {
@@ -457,7 +457,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       });
 
       const withDetails = calculateContractDetails(contract, { preserveProximoVencimento: true });
-      const updatedContract = updateContractFinancialStatus(withDetails, payments, charges);
+      const updatedContract = updateContractFinancialStatus(withDetails, payments);
 
       const updatedCustomer: Customer = {
         ...customer,

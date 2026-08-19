@@ -451,25 +451,12 @@ export const calculateContractDetails = (
 
 export const updateContractFinancialStatus = (
   contract: Contract,
-  payments: Payment[],
-  charges: Charge[] = []
+  payments: Payment[]
 ): Contract => {
   const contractPayments = payments.filter(p => p.clienteId === contract.id);
   const initialReceived = getInitialValorRecebido(contract);
   const appPaymentsReceived = contractPayments.reduce((sum, p) => sum + p.valor, 0);
-  const paymentChargeIds = new Set(
-    contractPayments.map(payment => payment.chargeId).filter(Boolean)
-  );
-  const paidChargesWithoutPayment = charges
-    .filter(
-      charge =>
-        charge.clienteId === contract.id &&
-        charge.status === 'pago' &&
-        !paymentChargeIds.has(charge.id)
-    )
-    .reduce((sum, charge) => sum + (charge.valor || 0), 0);
-  const valorRecebido =
-    initialReceived + appPaymentsReceived + paidChargesWithoutPayment;
+  const valorRecebido = initialReceived + appPaymentsReceived;
 
   const parcelasTotais = contract.parcelasTotais || 0;
   const parcelasPagas = Math.min(
@@ -676,11 +663,10 @@ export const formatCurrency = (value?: number): string => {
   });
 };
 
-// Carteira Total = saldo que ainda falta receber nos contratos atuais
+// Calculate Carteira Total
+// Carteira Total = Sum of valorTotalReceber of ALL contracts
 export const carteiraTotal = (contracts: Contract[]): number => {
-  return contracts
-    .filter(contract => contract.status !== 'cancelado')
-    .reduce((sum, contract) => sum + (contract.saldoDevedor || 0), 0);
+  return contracts.reduce((sum, c) => sum + (c.valorTotalReceber || 0), 0);
 };
 
 export const capitalInvestido = (contracts: Contract[]): number => {
