@@ -103,8 +103,8 @@ export default function LoanedCard() {
       : t('semValoresTransito');
 
   const growthLabel =
-    metrics.carteiraTotal > 0
-      ? `+${((metrics.capitalInvestido / metrics.carteiraTotal) * 100).toFixed(1)}%`
+    metrics.capitalInvestido > 0
+      ? `+${(((metrics.carteiraTotal - metrics.capitalInvestido) / metrics.capitalInvestido) * 100).toFixed(1)}%`
       : '0%';
 
   return (
